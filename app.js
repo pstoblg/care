@@ -30,7 +30,7 @@ const initials = n => String(n).trim().split(/\s+/).map(w => w[0]).join('').slic
 function defaultState(){
   return { v:1, people:[], entries:[], advents:[],
     settings:{ lock:false, credId:null, pinHash:null, lockAfter:60, shortcut:'Geschenke Save' },
-    meta:{ changedAt:0, backupAt:0 } };
+    meta:{ changedAt:0, backupAt:0, backupToken:null, backupSavedAt:0, backupCheckedToken:null, backupVerified:0 } };
 }
 function migrate(d){
   const b = defaultState();
@@ -180,10 +180,13 @@ function upcoming(limit){
 
 function backupBanner(){
   const m = S.meta;
-  if(!S.entries.length || m.changedAt <= m.backupAt) return '';
+  if(!S.entries.length) return '';
   const age = m.backupAt ? Math.floor((Date.now() - m.backupAt) / 864e5) : null;
-  if(age !== null && age < 7) return '';
-  return `<div class="banner"><span>${age === null ? 'Noch kein Backup gemacht.' : `Letztes Backup vor ${age} Tagen.`}</span><button data-act="tab" data-tab="mehr">Sichern</button></div>`;
+  let msg = '';
+  if(age === null) msg = 'Noch kein Backup gemacht.';
+  else if(m.changedAt > m.backupAt && age >= 7) msg = `Letztes Backup vor ${age} Tagen.`;
+  else if(backupUnchecked()) msg = 'Letztes Backup noch nicht geprüft.';
+  return msg ? `<div class="banner"><span>${msg}</span><button data-act="tab" data-tab="mehr">${backupUnchecked() && age !== null ? 'Prüfen' : 'Sichern'}</button></div>` : '';
 }
 
 function viewPeople(){
@@ -340,7 +343,7 @@ function viewMore(){
   <div class="card">
     <h3>Daten & Backup</h3>
     <p>${S.people.length} Personen · ${S.entries.length} Einträge · ${S.advents.length} Adventskalender<br>Letztes Backup: <b>${bAge}</b>${unsaved ? ' · <span class="warn">ungesicherte Änderungen</span>' : ''}</p>
-    <button class="primary" data-act="icloudSave">In iCloud sichern (Kurzbefehl)</button>
+    ${backupStatusHtml()}
     <div class="grid2"><button data-act="exportFile">Als .json exportieren</button><button data-act="importFile">.json laden</button></div>
     <div class="grid2"><button data-act="copyAll">Alles kopieren</button><button data-act="pasteAll">Aus Zwischenablage</button></div>
     <button data-act="importNotes">Aus Notizen importieren…</button>
@@ -582,6 +585,46 @@ function notesPreview(){
 // ---------- backup ----------
 function backupJson(){ return JSON.stringify({app:'geschenke', exportedAt:new Date().toISOString(), ...S}, null, 1); }
 function markBackup(){ S.meta.backupAt = Date.now(); persist(); }
+// Every save carries a fresh marker. "Backup prüfen" reads data.json back and compares it with the app (same idea as the Gym app).
+function stampBackup(){ S.meta.backupToken = uid(); S.meta.backupSavedAt = S.meta.backupAt = Date.now(); persist(); return backupJson(); }
+const backupUnchecked = () => S.meta.backupToken && S.meta.backupCheckedToken !== S.meta.backupToken;
+const dt = ts => new Date(ts).toLocaleString('de-CH', {dateStyle:'short', timeStyle:'short'});
+function compareBackup(d){
+  const res = [], add = (ok, text) => res.push({ok, text}), m = d.meta || {};
+  add(m.backupToken && m.backupToken === S.meta.backupToken,
+    m.backupToken === S.meta.backupToken ? `Neuste Sicherung (${dt(S.meta.backupSavedAt)})` : 'Das ist eine ältere Sicherung, nicht die neuste');
+  const cmp = (key, label, name) => {
+    const theirs = new Map((d[key]||[]).map(x => [x.id, JSON.stringify(x)]));
+    const missing = S[key].filter(x => !theirs.has(x.id)), changed = S[key].filter(x => theirs.has(x.id) && theirs.get(x.id) !== JSON.stringify(x));
+    if(missing.length) add(false, `${label}: ${missing.length} ${missing.length > 1 ? 'fehlen' : 'fehlt'} (${missing.slice(0,3).map(name).join(', ')}${missing.length > 3 ? ' …' : ''})`);
+    else if(changed.length) add(false, `${label}: ${changed.length} in der App neuer (${changed.slice(0,3).map(name).join(', ')}${changed.length > 3 ? ' …' : ''})`);
+    else add(true, `${label}: alle ${S[key].length} drin`);
+  };
+  cmp('people', 'Personen', p => p.name);
+  cmp('entries', 'Einträge', e => `${pname(e.personId)}: ${e.title || fmt(e.date)}`);
+  cmp('advents', 'Adventskalender', a => `${a.title} ${a.year}`);
+  if(S.meta.changedAt > (m.backupSavedAt || 0) + 2000) add(false, 'Du hast danach noch etwas geändert → nochmals sichern');
+  return {res, ok:res.every(x => x.ok)};
+}
+function verifyBackup(d){
+  if(!d || !Array.isArray(d.people) || !Array.isArray(d.entries)){ toast('Das ist keine Geschenke-Sicherung'); return; }
+  const r = compareBackup(d);
+  if(r.ok){ S.meta.backupVerified = Date.now(); S.meta.backupCheckedToken = S.meta.backupToken; persist(); }
+  render();
+  openSheet(shead(r.ok ? '<span class="okc">✓ Backup ist vollständig</span>' : '<span class="warn">⚠ Backup ist nicht aktuell</span>') +
+    `<ul class="checks">${r.res.map(x => `<li class="${x.ok ? 'ok' : 'bad'}"><span>${x.ok ? '✓' : '!'}</span>${esc(x.text)}</li>`).join('')}</ul>
+    ${r.ok ? '<p class="small muted">Deine Daten sind sicher in iCloud Drive.</p>' : '<button class="primary" data-act="icloudSave">Nochmals in iCloud sichern</button><p class="small muted">Danach nochmals prüfen und die neue data.json wählen.</p>'}
+    <div class="actions"><button data-act="closeSheet">Schliessen</button></div>`);
+}
+function backupStatusHtml(){
+  const m = S.meta;
+  const st = !m.backupToken ? '<span class="warn">noch keine Sicherung</span>'
+    : backupUnchecked() ? `<span class="warnc">gesichert ${dt(m.backupSavedAt)}, noch nicht geprüft</span>`
+    : `<span class="okc">✓ geprüft, vollständig (${dt(m.backupVerified)})</span>`;
+  return `<p class="small">Status: ${st}${m.backupToken && m.changedAt > m.backupSavedAt + 2000 ? ' · <span class="warnc">seither geändert</span>' : ''}</p>
+    <button class="primary" data-act="icloudSave">1. Jetzt in iCloud sichern</button>
+    <button data-act="bkVerify" ${m.backupToken ? '' : 'disabled'}>2. ✓ Backup prüfen (data.json wählen)</button>`;
+}
 function restoreFrom(d, source){
   if(!d || !Array.isArray(d.people) || !Array.isArray(d.entries)) throw new Error('keine Geschenke-Daten');
   if(!confirm(`${d.people.length} Personen und ${d.entries.length} Einträge aus ${source} laden?\nDas ersetzt die Daten auf diesem Gerät.`)) return;
@@ -591,13 +634,13 @@ function restoreFrom(d, source){
 }
 function icloudSave(){
   if(!navigator.clipboard?.writeText){ toast('Zwischenablage nicht verfügbar'); return; }
-  navigator.clipboard.writeText(backupJson()).then(() => {
-    markBackup(); render();
+  navigator.clipboard.writeText(stampBackup()).then(() => {
+    render();
     location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent(S.settings.shortcut) + '&input=clipboard';
   }, e => toast('Kopieren fehlgeschlagen: ' + e.message));
 }
 async function exportFile(){
-  const name = `geschenke-${today()}.json`, blob = new Blob([backupJson()], {type:'application/json'});
+  const name = `geschenke-${today()}.json`, blob = new Blob([stampBackup()], {type:'application/json'});
   const file = new File([blob], name, {type:'application/json'});
   try{
     if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file], title:name}); markBackup(); render(); return; }
@@ -734,7 +777,8 @@ document.addEventListener('click', async ev => {
 
     case 'icloudSave': icloudSave(); break;
     case 'exportFile': exportFile(); break;
-    case 'importFile': $('#fileIn').click(); break;
+    case 'importFile': window._fileMode = 'restore'; $('#fileIn').click(); break;
+    case 'bkVerify': window._fileMode = 'verify'; $('#fileIn').click(); break;
     case 'copyAll': navigator.clipboard.writeText(backupJson()).then(() => { markBackup(); render(); toast('Alles kopiert – z.B. in eine Notiz einfügen'); }, e => toast('Kopieren fehlgeschlagen')); break;
     case 'pasteAll': try{ restoreFrom(JSON.parse(await navigator.clipboard.readText()), 'der Zwischenablage'); }catch(e){ toast('Zwischenablage: ' + e.message); } break;
     case 'wipe':
@@ -766,7 +810,7 @@ document.addEventListener('keydown', ev => {
 document.addEventListener('change', async ev => {
   const t = ev.target;
   if(t.id === 'fileIn'){ const f = t.files[0]; t.value = ''; if(!f) return;
-    try{ restoreFrom(JSON.parse(await f.text()), f.name); }catch(e){ toast('Datei: ' + e.message); } return; }
+    try{ const d = JSON.parse(await f.text()); if(window._fileMode === 'verify') verifyBackup(d); else restoreFrom(d, f.name); }catch(e){ toast('Datei: ' + e.message); } return; }
   if(t.id === 'scName'){ S.settings.shortcut = t.value.trim() || 'Geschenke Save'; persist(); render(); return; }
   const f = t.form;
   if(f?.id === 'ef'){

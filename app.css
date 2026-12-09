@@ -234,3 +234,10 @@ input:focus,select:focus,textarea:focus{border-color:color-mix(in srgb,var(--acc
 .ctlinks{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 10px}
 .ctlinks a{font-size:13px;font-weight:600;color:var(--accent);background:var(--accent-soft);padding:5px 12px;border-radius:999px;text-decoration:none}
 .ctmark{color:var(--verschenkt);font-size:9px;vertical-align:3px}
+/* backup check */
+.okc{color:var(--verschenkt);font-weight:600} .warnc{color:var(--geplant);font-weight:600}
+.card button:disabled{opacity:.45}
+.checks{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:8px}
+.checks li{display:flex;gap:10px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:15px}
+.checks li span{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex:none;font-weight:700;font-size:13px;color:#fff;background:var(--verschenkt)}
+.checks li.bad span{background:var(--accent)}
