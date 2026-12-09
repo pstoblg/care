@@ -5,10 +5,10 @@ Static PWA (no build step), same pattern as the Gym app. Repo `pstoblg/care`, Gi
 - `index.html`: loader. Fetches `app.js` + `app.css` of the newest `live` commit from raw.githubusercontent.com, stores them in localStorage
   (`geschenke.code`, previous in `geschenke.code.prev`) and runs them. On file:// or localhost it loads the local files (`?remote=1` tests GitHub).
 - `app.js`: whole app. Storage key `geschenke.v1`; `defaultState()` + `migrate()` (keep data backwards compatible).
-  - Model: `people[{id,name,birthday,note}]`, `entries[{id,personId|null,year,date|null,occasion,kind,status,title,price,link,note,parts[]}]`
+  - Model: `people[{id,name,birthday,note,contact{name,tel,email}|null}]` (contact via Contact Picker API, no real contact id on the web), `entries[{id,personId|null,year,date|null,occasion,kind,status,title,price,link,note,parts[]}]`
     (title '' = date reserved, nothing planned yet), `advents[{id,title,personId,year,date,slots[24]{text,done}}]`.
   - Views: `viewPeople`/`viewPerson`, `viewCalendar`, `viewIdeas`, `viewAdvent`, `viewMore`. Bottom sheets: `openEntry`, `openPersonForm`, `openAdventForm`, `openSlot`.
-  - `parseNotes()` imports the user's Apple-Notes list format (headings = people, `* dd.mm.yyyy – x`, bare dates, indented parts, `Bisherig`, `Adventskalender – … 01: … 02:`).
+  - `parseNotes()` imports the Apple-Notes list format via `noteTree()` (indentation tree): flat (headings = people, bare date applies to following lines) or nested (person → date → gifts → parts), `Bisherig`, `Geteilt:`, `Aktivität:`, advent calendars (`XX.12.2026 Adventskalender` + `01: …`).
   - Face ID: WebAuthn platform passkey (`lockCreate`, `faceCheck`) + hashed fallback code. It is a UI lock, data in localStorage is not encrypted.
   - Backups: `icloudSave()` (clipboard → Shortcut), `exportFile()` (share sheet / download), `restoreFrom()` keeps the device's lock settings.
   - `window.DEMO_NOTES` (design.html) = demo mode, nothing is persisted.

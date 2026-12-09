@@ -226,3 +226,11 @@ input:focus,select:focus,textarea:focus{border-color:color-mix(in srgb,var(--acc
 #toast{position:fixed;left:50%;bottom:calc(var(--safe-b) + 150px);transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:60;max-width:90vw;text-align:center}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .dhead .link.txt{font-size:14px}
+/* contacts */
+.contact{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.contact span{flex:1;min-width:0;display:flex;flex-direction:column}
+.contact small{color:var(--mute);font-size:13px}
+.ctoff{margin:0}
+.ctlinks{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 10px}
+.ctlinks a{font-size:13px;font-weight:600;color:var(--accent);background:var(--accent-soft);padding:5px 12px;border-radius:999px;text-decoration:none}
+.ctmark{color:var(--verschenkt);font-size:9px;vertical-align:3px}

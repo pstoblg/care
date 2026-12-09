@@ -39,7 +39,7 @@ function migrate(d){
   s.settings = {...b.settings, ...(d.settings||{})};
   s.meta = {...b.meta, ...(d.meta||{})};
   for(const k of ['people','entries','advents']) if(!Array.isArray(s[k])) s[k] = [];
-  s.people.forEach(p => { p.note = p.note || ''; p.birthday = p.birthday || null; });
+  s.people.forEach(p => { p.note = p.note || ''; p.birthday = p.birthday || null; p.contact = p.contact || null; });
   s.entries.forEach(e => {
     e.parts = Array.isArray(e.parts) ? e.parts : [];
     e.kind = KINDS[e.kind] ? e.kind : 'geschenk';
@@ -217,7 +217,7 @@ function viewPeople(){
       const sub = firstDate ? `${fmt(firstDate)} · ${guessOccasion(firstDate, p.id) || (list.find(e => e.date === firstDate)?.occasion) || 'Termin'}` : (list.length ? `${list.length} Einträge` : 'Noch nichts für ' + U.year);
       return `<button class="pcard" data-act="openPerson" data-id="${p.id}">
         <span class="av" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
-        <span class="pmain"><b>${esc(p.name)}</b><small>${esc(sub)}</small><span class="dots">${statusDots(list)}</span></span>
+        <span class="pmain"><b>${esc(p.name)}${p.contact ? ' <span class="ctmark" title="mit Kontakt verknüpft">●</span>' : ''}</b><small>${esc(sub)}</small><span class="dots">${statusDots(list)}</span></span>
         <span class="pside">${s ? `<small>${chf(s)}</small>` : ''}<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span></button>`; }).join('')}</div>`;
 }
 
@@ -242,6 +242,7 @@ function viewPerson(p){
       <div><h2>${esc(p.name)}</h2><small>${p.birthday ? `🎂 ${fmt(p.birthday).slice(0,6)}${age ? ` · wird ${age}` : ''}` : ''}${s ? `${p.birthday ? ' · ' : ''}${chf(s)} in ${U.year}` : ''}</small></div>
       <button class="ghost sm" data-act="editPerson" data-id="${p.id}">Bearbeiten</button>
     </div>
+    ${p.contact && (p.contact.tel || p.contact.email) ? `<div class="ctlinks">${p.contact.tel ? `<a href="tel:${esc(p.contact.tel.replace(/\s/g, ''))}">Anrufen</a><a href="sms:${esc(p.contact.tel.replace(/\s/g, ''))}">Nachricht</a>` : ''}${p.contact.email ? `<a href="mailto:${esc(p.contact.email)}">E-Mail</a>` : ''}</div>` : ''}
     ${p.note ? `<div class="pnote">${esc(p.note)}</div>` : ''}
     ${dates.map(d => {
       const list = groups.get(d), occ = list.find(e => e.occasion)?.occasion || guessOccasion(d, p.id), n = days(d);
@@ -406,9 +407,11 @@ function saveEntryForm(){
 }
 
 function openPersonForm(p){
-  p = p || {id:null, name:'', birthday:null, note:''};
+  p = p || {id:null, name:'', birthday:null, note:'', contact:null};
   const n = S.entries.filter(e => e.personId === p.id).length;
+  window._contact = p.contact || null;
   openSheet(shead(p.id ? 'Person bearbeiten' : 'Neue Person') + `<form id="pf" onsubmit="return false" data-id="${p.id||''}">
+    <div class="fld"><span>Kontakt</span><div id="ctBox">${contactHtml(window._contact)}</div></div>
     <label class="fld"><span>Name</span><input name="name" value="${esc(p.name)}" autocomplete="off" placeholder="Name"></label>
     <label class="fld"><span>Geburtstag (optional)</span><input name="birthday" type="date" value="${p.birthday||''}"></label>
     <label class="fld"><span>Notizen</span><textarea name="note" rows="3" placeholder="Grössen, Vorlieben, hat schon…, No-Gos">${esc(p.note)}</textarea></label>
@@ -437,74 +440,131 @@ function openSlot(aid, i){
   setTimeout(() => $('#sf [name=text]')?.focus(), 250);
 }
 
+// ---------- contacts (Contact Picker API: name, phone, e-mail; there is no real contact id on the web) ----------
+const contactsOk = () => !!(navigator.contacts && navigator.contacts.select);
+function contactHtml(c){
+  if(c) return `<div class="contact"><span><b>${esc(c.name || 'Kontakt')}</b><small>${esc([c.tel, c.email].filter(Boolean).join(' · ') || 'verknüpft')}</small></span><button type="button" class="link" data-act="ctUnlink">Lösen</button></div>`;
+  if(contactsOk()) return `<button type="button" class="ghost" data-act="ctPick">Mit Kontakt verknüpfen</button>`;
+  return `<p class="small muted ctoff">Kontakte gehen hier nicht. Auf dem iPhone: Einstellungen → Apps → Safari → Erweitert → Feature Flags → «Contact Picker API» einschalten. Ohne bleibt die Person einfach ohne Kontakt.</p>`;
+}
+async function pickContact(){
+  try{
+    const [c] = await navigator.contacts.select(['name', 'tel', 'email'], {multiple:false});
+    if(!c) return null;
+    return {name:(c.name||[])[0] || '', tel:(c.tel||[])[0] || '', email:(c.email||[])[0] || ''};
+  }catch(e){ toast('Kontakte: ' + e.message); return null; }
+}
+
 // ---------- notes import ----------
-const BULLET = /^(\s*)(?:[*•◦▪·‣-]|\d+[.)])\s+(.*)$/;
-const DATE_RE = /^(\d{1,2}|XX)\.(\d{1,2})\.(\d{4})(\?)?\s*(?:\(([^)]*)\))?\s*(?:[–—-]\s*(.*))?$/i;
+// Reads the Apple-Notes list format, flat (people as headings) or nested (people as bullets → dates → gifts → parts).
+const BULLET = /^(\s*)(?:[*•◦▪·‣-]|\d+[.)])(?:\s+(.*))?$/;
+const DATE_RE = /^(\d{1,2}|XX)\.(\d{1,2})\.(\d{4}|\d{2})(?!\d)(\?)?\s*(?:\(([^)]*)\))?\s*(?:[–—-]\s*)?(.*)$/i;
+function noteTree(text){
+  const roots = [], stack = [];
+  for(const raw of text.replace(/\r/g, '').split('\n')){
+    if(!raw.trim()) continue;
+    const b = raw.match(BULLET);
+    const node = b ? {indent:b[1].replace(/\t/g, '   ').length, text:(b[2]||'').trim(), bullet:true, kids:[]}
+                   : {indent:-1, text:raw.trim(), bullet:false, kids:[]};
+    while(stack.length && stack[stack.length-1].indent >= node.indent) stack.pop();
+    (stack.length ? stack[stack.length-1].kids : roots).push(node);
+    stack.push(node);
+  }
+  return roots;
+}
 function parseNotes(text, defYear){
-  const out = {people:[], entries:[], advents:[]};
-  const t0 = today();
+  const out = {people:[], entries:[], advents:[]}, t0 = today();
   const getPerson = name => {
     const k = name.toLowerCase();
     let p = out.people.find(x => x.name.toLowerCase() === k) || S.people.find(x => x.name.toLowerCase() === k);
     if(!p){ p = {id:uid(), name, birthday:null, note:''}; out.people.push(p); }
     return p;
   };
-  let section = null, pid = null, curDate = null, curYear = defYear, sectionDate = null, last = null, adv = null, placeholder = null;
-  const add = (title, extra={}) => {
-    let kind = 'geschenk';
-    if(/^aktivit[aä]t\s*:\s*/i.test(title)){ kind = 'aktivitaet'; title = title.replace(/^aktivit[aä]t\s*:\s*/i, ''); }
-    else if(/^geschenk\s*:\s*/i.test(title)) title = title.replace(/^geschenk\s*:\s*/i, '');
+  const parseDate = s => {
+    const m = String(s).match(DATE_RE); if(!m) return null;
+    const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+    return {iso: /^xx$/i.test(m[1]) ? null : `${y}-${pad(m[2])}-${pad(m[1])}`, year:y, unsure:!!m[4], extra:(m[5]||'').trim(), rest:(m[6]||'').trim()};
+  };
+  const findDate = s => parseDate((String(s).match(/(\d{1,2}|XX)\.\d{1,2}\.\d{2,4}/i) || [''])[0]);
+  const mk = (pid, title, ctx, note='', kids=[]) => {
+    let kind = 'geschenk'; const notes = [note, ctx.note];
+    title = title.replace(/^aktivit[aä]t\s*:\s*/i, () => { kind = 'aktivitaet'; return ''; })
+                 .replace(/^geschenk\s*:\s*/i, '')
+                 .replace(/^geteilt\s*:\s*/i, () => { notes.push('Geteilt'); return ''; });
     if(/gutschein/i.test(title)) kind = 'gutschein';
     title = title.replace(/\s*:\s*$/, '');
-    const date = extra.date !== undefined ? extra.date : curDate;
-    const e = {id:uid(), created:Date.now(), personId:pid, year: date ? +date.slice(0,4) : curYear, date, occasion:'', kind,
-      status: section === 'past' ? 'verschenkt' : !date ? 'idee' : date < t0 ? 'verschenkt' : 'geplant',
-      title, price:null, link:'', note:extra.note || '', parts:[]};
-    if(/\?$/.test(title) && e.status === 'geplant') e.status = 'idee';
-    // the first gift after a bare date fills that date's placeholder
-    if(placeholder && placeholder.personId === pid && placeholder.date === date && date){ Object.assign(placeholder, {title, kind, status:e.status}); last = placeholder; placeholder = null; return; }
-    out.entries.push(e); last = e;
+    const date = ctx.date || null;
+    let status = ctx.past ? 'verschenkt' : !date ? 'idee' : date < t0 ? 'verschenkt' : 'geplant';
+    if(/\?$/.test(title) && status === 'geplant') status = 'idee';
+    const e = {id:uid(), created:Date.now(), personId:pid, year: date ? +date.slice(0,4) : ctx.year, date, occasion:'', kind, status,
+      title, price:null, link:'', note:[...new Set(notes.filter(Boolean))].join(' · '), parts:[]};
+    const flat = ns => ns.forEach(n => { if(n.text) e.parts.push({id:uid(), title:n.text, done:false}); flat(n.kids); });
+    flat(kids);
+    out.entries.push(e); return e;
   };
-  const advSlots = line => { const t = line.split(/(?:^|\s+)(\d{1,2}):(?=\s|$)/); for(let k = 1; k < t.length; k += 2){ const i = +t[k] - 1, txt = (t[k+1]||'').trim(); if(i >= 0 && i < 24 && txt) adv.slots[i] = {text:txt, done:false}; } };
+  const mkAdvent = (pid, year, date) => { const a = {id:uid(), title:'Adventskalender', personId:pid, year, date, slots:Array.from({length:24}, () => ({text:'', done:false}))}; out.advents.push(a); return a; };
+  const slots = (a, line) => {
+    const t = String(line).split(/(?:^|\s+)(\d{1,2}):(?=\s|$)/);
+    for(let k = 1; k < t.length; k += 2){ const i = +t[k] - 1, txt = (t[k+1]||'').trim(); if(i >= 0 && i < 24 && txt) a.slots[i] = {text:txt, done:false}; }
+  };
+  const fillAdvent = (a, nodes) => nodes.forEach(n => { slots(a, n.text); fillAdvent(a, n.kids); });
+  const drop = e => { const i = out.entries.indexOf(e); if(i >= 0) out.entries.splice(i, 1); };
 
-  for(const raw of text.replace(/\r/g, '').split('\n')){
-    if(!raw.trim()) continue;
-    const b = raw.match(BULLET);
-    if(adv && /^\s*(?:[*•-]\s*)?\d{1,2}:/.test(raw)){ advSlots(raw.replace(/^\s*[*•-]\s*/, '')); continue; }
-    if(!b){
-      const t = raw.trim(); adv = null; last = null; placeholder = null;
-      if(/^adventskalender/i.test(t)){
-        const d = t.match(/(\d{1,2}|XX)\.(\d{1,2})\.(\d{4})/i);
-        adv = {id:uid(), title:'Adventskalender', personId:null, year: d ? +d[3] : defYear, date: d && /^\d/.test(d[1]) ? `${d[3]}-${pad(d[2])}-${pad(d[1])}` : null, slots:Array.from({length:24}, () => ({text:'', done:false}))};
-        out.advents.push(adv); pid = null; section = 'advent'; continue;
+  // gifts of one person; a bare date without sub-items applies to the following lines (flat format)
+  const walk = (pid, nodes, ctx) => {
+    let cur = {...ctx}, ph = null;
+    for(const n of nodes){
+      const t = n.text; if(!t) continue;
+      if(/^\d{4}$/.test(t)){ const c = {...cur, year:+t, date:null, note:''}; if(n.kids.length) walk(pid, n.kids, c); else { cur = c; ph = null; } continue; }
+      const d = parseDate(t);
+      if(/adventskalender/i.test(t) && (d || /^adventskalender/i.test(t))){
+        const dd = d || findDate(t); fillAdvent(mkAdvent(pid, dd?.year || cur.year, dd?.iso || null), n.kids); continue; }
+      if(d){
+        const c = {...cur, date:d.iso, year:d.year, note:[d.unsure ? 'Datum unsicher' : '', d.extra].filter(Boolean).join(' · ')};
+        if(d.rest){ mk(pid, d.rest, c, '', n.kids); continue; }
+        const before = out.entries.length;
+        if(n.kids.length) walk(pid, n.kids, c);
+        if(out.entries.length === before){ const p = mk(pid, '', c); if(!n.kids.some(k => k.text)){ cur = c; ph = p; } }
+        continue;
       }
-      if(/^bisherig/i.test(t)){ section = 'past'; pid = null; curDate = null; curYear = defYear - 1; continue; }
+      if(ph){ drop(ph); ph = null; }
+      mk(pid, t, cur, '', n.kids);
+    }
+  };
+
+  let section = null, sectionDate = null, adv = null;
+  const base = () => ({date:sectionDate, year: sectionDate ? +sectionDate.slice(0,4) : defYear, note:''});
+  const sectionItems = nodes => nodes.forEach(n => {
+    if(!n.text) return;
+    if(n.kids.length) walk(getPerson(n.text.replace(/:$/, '')).id, n.kids, base());
+    else if(section === 'past') mk(null, n.text, {date:null, year:defYear - 1, past:true, note:''}, 'Bisherig');
+    else mk(null, n.text, base());
+  });
+  for(const n of noteTree(text)){
+    const t = n.text;
+    if(adv && /^\d{1,2}:/.test(t)){ slots(adv, t); fillAdvent(adv, n.kids); continue; }
+    adv = null;
+    if(!n.bullet){
+      if(/^bisherig/i.test(t)){ section = 'past'; sectionDate = null; sectionItems(n.kids); continue; }
       const hd = t.match(/^(weitere\s+)?geschenke\b(.*)$/i);
-      if(hd){ const d = hd[2].match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/); sectionDate = d ? `${d[3]}-${pad(d[2])}-${pad(d[1])}` : null; section = 'gifts'; pid = null; continue; }
-      if(section === 'past' || section === 'advent') section = 'gifts';
-      pid = getPerson(t.replace(/:$/, '')).id; curDate = sectionDate; curYear = sectionDate ? +sectionDate.slice(0,4) : defYear;
+      if(hd){ section = 'gifts'; sectionDate = findDate(hd[2])?.iso || null; sectionItems(n.kids); continue; }
+      if(/^adventskalender/i.test(t)){ const d = findDate(t); adv = mkAdvent(null, d?.year || defYear, d?.iso || null); fillAdvent(adv, n.kids); continue; }
+      section = 'gifts';
+      walk(getPerson(t.replace(/:$/, '')).id, n.kids, base());
       continue;
     }
-    const indent = b[1].replace(/\t/g, '   ').length, body = b[2].trim();
-    if(indent >= 2 && last){ last.parts.push({id:uid(), title:body, done:false}); continue; }
-    if(/^\d{4}$/.test(body)){ curYear = +body; curDate = null; continue; }
-    const dm = body.match(DATE_RE);
-    if(dm && !/^xx$/i.test(dm[1])){
-      const iso = `${dm[3]}-${pad(dm[2])}-${pad(dm[1])}`;
-      const note = [dm[4] ? 'Datum unsicher' : '', dm[5] || ''].filter(Boolean).join(' · ');
-      curDate = iso; curYear = +dm[3];
-      if(dm[6]){ placeholder = null; add(dm[6].trim(), {date:iso, note}); }
-      else { const e = {id:uid(), created:Date.now(), personId:pid, year:curYear, date:iso, occasion:'', kind:'geschenk', status:'geplant', title:'', price:null, link:'', note, parts:[]};
-        out.entries.push(e); placeholder = e; last = null; }
-      continue;
-    }
-    add(body);
+    sectionItems([n]);
   }
+  // "Bisherig" items that also appear at a person belong to that person
+  out.entries.filter(e => !e.personId && e.note === 'Bisherig').forEach(e => {
+    const twins = out.entries.filter(x => x.personId && x.title.toLowerCase() === e.title.toLowerCase());
+    if(twins.length){ twins.forEach(x => x.note = [x.note, 'Bisherig'].filter(Boolean).join(' · ')); drop(e); }
+  });
   out.entries.forEach(e => { e.occasion = e.date ? (guessOccasion(e.date, e.personId) || '') : ''; });
   return out;
 }
 function openNotesImport(){
-  openSheet(shead('Aus Notizen importieren') + `<p class="small muted">Füge deine Liste ein (z.B. aus Apple Notizen). Erkannt werden: Personen als Überschrift, «* 24.12.2026 – Geschenk», Ideen ohne Datum, Unterpunkte als Teile, «Aktivität:», «Gutschein», «Bisherig» und «Adventskalender – … 01: … 02: …».</p>
+  openSheet(shead('Aus Notizen importieren') + `<p class="small muted">Füge deine Liste ein (z.B. aus Apple Notizen). Erkannt werden Personen (als Überschrift oder Aufzählungspunkt), Daten wie 24.12.2026 oder 11.02.26 mit den Geschenken darunter, Ideen ohne Datum, Unterpunkte als Teile, «Aktivität:», «Geteilt:», «Gutschein», «Bisherig» und Adventskalender mit «01: …».</p>
     <textarea id="notesIn" rows="10" placeholder="Person 01&#10;* 24.12.2026 – Buch&#10;* Idee ohne Datum"></textarea>
     <label class="fld"><span>Jahr für Einträge ohne Datum</span><input id="notesYear" type="number" value="${U.year}"></label>
     <div id="notesPrev"></div>
@@ -634,10 +694,13 @@ document.addEventListener('click', async ev => {
 
     case 'newPerson': openPersonForm(); break;
     case 'editPerson': openPersonForm(person(id)); break;
+    case 'ctPick': { const c = await pickContact(); if(!c) break; window._contact = c;
+      const nm = $('#pf [name=name]'); if(nm && !nm.value.trim()) nm.value = c.name; $('#ctBox').innerHTML = contactHtml(c); break; }
+    case 'ctUnlink': window._contact = null; $('#ctBox').innerHTML = contactHtml(null); break;
     case 'savePerson': {
       const f = $('#pf'), name = f.elements.name.value.trim();
       if(!name){ toast('Name fehlt'); break; }
-      const data = {name, birthday:f.elements.birthday.value || null, note:f.elements.note.value.trim()};
+      const data = {name, birthday:f.elements.birthday.value || null, note:f.elements.note.value.trim(), contact:window._contact || null};
       if(f.dataset.id) Object.assign(person(f.dataset.id), data); else { const p = {id:uid(), ...data}; S.people.push(p); U.person = p.id; U.tab = 'personen'; }
       save(); closeSheet(); render(); break; }
     case 'delPerson': {
