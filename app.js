@@ -345,10 +345,9 @@ function viewMore(){
     <div class="grid2"><button data-act="copyAll">Alles kopieren</button><button data-act="pasteAll">Aus Zwischenablage</button></div>
     <button data-act="importNotes">Aus Notizen importieren…</button>
     <details><summary>Kurzbefehl «${esc(st.shortcut)}» einrichten</summary><ol class="small">
-      <li>App <b>Kurzbefehle</b> → neuer Kurzbefehl, Name <b>${esc(st.shortcut)}</b>.</li>
-      <li>Aktion <b>Zwischenablage abrufen</b>.</li>
-      <li>Aktion <b>Datei sichern</b> → iCloud Drive / <b>Geschenke/data.json</b>, «Fragen, wo gesichert werden soll» aus, «Überschreiben» an.</li>
-      <li>Optional nochmals <b>Datei sichern</b> nach <b>Geschenke/backups/</b> mit dem aktuellen Datum im Namen.</li>
+      <li>Am schnellsten: Kurzbefehl <b>Gym Save</b> lange drücken → <b>Duplizieren</b>, umbenennen in <b>${esc(st.shortcut)}</b> und in beiden «Datei sichern» den Ordner <b>Gym</b> → <b>Geschenke</b> ändern.</li>
+      <li>Oder neu: <b>Zwischenablage abrufen</b> → <b>Namen festlegen</b> <code>data.json</code> → <b>Datei sichern</b> (Fragen, wo gesichert werden soll: aus; Ordner <b>iCloud Drive/Geschenke</b>; Überschreiben: an).</li>
+      <li>Dann nochmals <b>Zwischenablage abrufen</b> → <b>Namen festlegen</b> <code>data-</code> + <i>Aktuelles Datum</i> (<code>yyyy-MM-dd</code>) + <code>.json</code> → <b>Datei sichern</b> nach <b>iCloud Drive/Geschenke/backups</b>.</li>
       <li>Beim ersten Lauf <b>Immer erlauben</b> wählen.</li></ol>
       <label class="fld"><span>Name des Kurzbefehls</span><input id="scName" value="${esc(st.shortcut)}"></label></details>
   </div>
