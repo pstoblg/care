@@ -827,6 +827,51 @@ document.addEventListener('change', async ev => {
   }
 });
 
+// ---------- gestures (same as the Gym app) ----------
+// Pull down at the top of a page: reloads the data from storage and checks for a new app version. No page reload.
+const PULL_AT = 60;
+const atTop = () => window.scrollY <= 3;
+let ptr = null, sh = null;
+const ptrOn = () => !L.locked && $('#sheetWrap').hidden;
+function ptrShow(d){
+  let el = $('#ptr'); if(!el){ el = document.createElement('div'); el.id = 'ptr'; document.body.appendChild(el); }
+  const ready = d >= PULL_AT; el.className = d > 0 ? 'on' + (ready ? ' ready' : '') : ''; el.style.height = Math.min(d, 110) + 'px';
+  el.innerHTML = d > 0 ? `<span class="arw">${ready ? '⟳' : '↓'}</span>${ready ? 'Loslassen' : 'Weiter ziehen'}` : '';
+}
+function ptrRefresh(){
+  S = load(); if(U.person && !person(U.person)) U.person = null; render();
+  if(window.GiftLoader) window.GiftLoader.checkNow(true); else toast('Neu geladen');
+}
+// Sheets: drag down (from the top of their content) to close; the page behind never scrolls
+function innerScroll(el, sheet){ for(; el && el !== sheet; el = el.parentElement){ if(el.scrollTop > 0 && el.scrollHeight > el.clientHeight) return true; } return false; }
+function sheetEnd(){
+  if(!sh) return; const p = sh; sh = null; if(!p.on) return;
+  const el = p.sheet, dt = Math.max(1, Date.now() - p.t), fast = p.d > 40 && p.d / dt > 0.5;
+  el.style.transition = 'transform .2s ease-out';
+  if(p.d > 110 || fast){ el.style.transform = 'translateY(100%)'; setTimeout(() => { el.style.transition = el.style.transform = ''; closeSheet(); }, 190); }
+  else { el.style.transform = ''; setTimeout(() => { el.style.transition = ''; }, 210); }
+}
+document.addEventListener('touchstart', ev => {
+  const sheet = $('#sheetWrap').hidden ? null : $('#sheet');
+  sh = sheet ? {y:ev.touches[0].clientY, x:ev.touches[0].clientX, sheet, d:0, on:false, t:Date.now(), tgt:ev.target} : null;
+  ptr = ptrOn() && atTop() ? {y:ev.touches[0].clientY, d:0} : null;
+}, {passive:true});
+document.addEventListener('touchmove', ev => {
+  if(sh){ const el = sh.sheet, dy = ev.touches[0].clientY - sh.y, dx = ev.touches[0].clientX - sh.x;
+    if(!sh.on && dy > 6 && Math.abs(dy) > Math.abs(dx) && el.scrollTop <= 0 && el.contains(sh.tgt) && !innerScroll(sh.tgt, el)){ sh.on = true; sh.y = ev.touches[0].clientY; sh.t = Date.now(); }
+    if(sh.on){ ev.preventDefault(); sh.d = Math.max(0, ev.touches[0].clientY - sh.y); el.style.transition = 'none'; el.style.transform = `translateY(${sh.d}px)`; return; }
+    const canScroll = el.contains(sh.tgt) && el.scrollHeight > el.clientHeight && (dy < 0 ? el.scrollTop + el.clientHeight < el.scrollHeight : el.scrollTop > 0);
+    if(!canScroll && !innerScroll(sh.tgt, el) && Math.abs(dy) >= Math.abs(dx)) ev.preventDefault();
+    return; }
+  if(ptr){ const dy = ev.touches[0].clientY - ptr.y;
+    if(dy > 0 && atTop()){ ev.preventDefault(); ptr.d = dy * 0.5; ptrShow(ptr.d); } else if(ptr.d){ ptr.d = 0; ptrShow(0); } }
+}, {passive:false});
+document.addEventListener('touchend', () => {
+  sheetEnd();
+  if(ptr){ const p = ptr; ptr = null; ptrShow(0); if(p.d >= PULL_AT) ptrRefresh(); }
+});
+document.addEventListener('touchcancel', () => { if(sh){ sh.d = 0; sheetEnd(); } if(ptr){ ptr = null; ptrShow(0); } });
+
 // ---------- boot ----------
 if(window.DEMO_NOTES){ S = defaultState(); const r = parseNotes(window.DEMO_NOTES, U.year); S.people.push(...r.people); S.entries.push(...r.entries); S.advents.push(...r.advents);
   (window.DEMO_PATCH||(()=>{}))(S); }

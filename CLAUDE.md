@@ -11,6 +11,7 @@ Static PWA (no build step), same pattern as the Gym app. Repo `pstoblg/care`, Gi
   - `parseNotes()` imports the Apple-Notes list format via `noteTree()` (indentation tree): flat (headings = people, bare date applies to following lines) or nested (person → date → gifts → parts), `Bisherig`, `Geteilt:`, `Aktivität:`, advent calendars (`XX.12.2026 Adventskalender` + `01: …`).
   - Face ID: WebAuthn platform passkey (`lockCreate`, `faceCheck`) + hashed fallback code. It is a UI lock, data in localStorage is not encrypted.
   - Backups: `icloudSave()` (clipboard → Shortcut), `exportFile()` (share sheet / download); both call `stampBackup()` (new `meta.backupToken`). `verifyBackup()`/`compareBackup()` check a picked data.json (token, every person/entry/advent by id + content, changes since). `restoreFrom()` keeps the device lock settings.
+  - Gestures like the Gym app: pull down at the top (`ptr`, `ptrRefresh`: reload data from storage + update check, no page reload), drag sheets down to close (`sh`, `sheetEnd`).
   - `window.DEMO_NOTES` (design.html) = demo mode, nothing is persisted.
   - Must end with `window.__giftsBooted = true`.
 - `sw.js`: offline cache for the shell; bump `VERSION` when shell files change.
