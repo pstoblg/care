@@ -1,0 +1,728 @@
+'use strict';
+/* Geschenke – the whole app (vanilla JS, builds its own DOM).
+   Data lives only on this device: localStorage key 'geschenke.v1'. Backups: JSON file / iCloud Shortcut / clipboard. */
+
+const KEY = 'geschenke.v1';
+const OCCASIONS = ['Weihnachten','Geburtstag','Valentinstag','Jahrestag','Ostern','Muttertag','Vatertag','Sonstiges'];
+const KINDS = {geschenk:'Geschenk', aktivitaet:'Aktivität', gutschein:'Gutschein'};
+const STATUS = ['idee','geplant','gekauft','verschenkt'];
+const STATUS_L = {idee:'Idee', geplant:'Geplant', gekauft:'Gekauft', verschenkt:'Verschenkt'};
+const MONTHS = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
+const WD = ['So','Mo','Di','Mi','Do','Fr','Sa'];
+
+// ---------- helpers ----------
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2, '0');
+const isoOf = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const today = () => isoOf(new Date());
+const fmt = iso => { if(!iso) return ''; const [y,m,d] = iso.split('-'); return `${d}.${m}.${y}`; };
+const dateObj = iso => new Date(iso + 'T12:00');
+const days = iso => Math.round((dateObj(iso) - dateObj(today())) / 864e5);
+const rel = n => n===0 ? 'heute' : n===1 ? 'morgen' : n===-1 ? 'gestern' : n>0 ? `in ${n} Tagen` : `vor ${-n} Tagen`;
+const chf = n => 'CHF ' + Number(n).toLocaleString('de-CH', {minimumFractionDigits: n%1 ? 2 : 0, maximumFractionDigits: 2});
+const hue = s => { let h = 0; for(const c of String(s)) h = (h*31 + c.charCodeAt(0)) % 360; return h; };
+const initials = n => String(n).trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || '?';
+
+// ---------- state ----------
+function defaultState(){
+  return { v:1, people:[], entries:[], advents:[],
+    settings:{ lock:false, credId:null, pinHash:null, lockAfter:60, shortcut:'Geschenke Save' },
+    meta:{ changedAt:0, backupAt:0 } };
+}
+function migrate(d){
+  const b = defaultState();
+  if(!d || typeof d !== 'object') return b;
+  const s = {...b, ...d};
+  s.settings = {...b.settings, ...(d.settings||{})};
+  s.meta = {...b.meta, ...(d.meta||{})};
+  for(const k of ['people','entries','advents']) if(!Array.isArray(s[k])) s[k] = [];
+  s.people.forEach(p => { p.note = p.note || ''; p.birthday = p.birthday || null; });
+  s.entries.forEach(e => {
+    e.parts = Array.isArray(e.parts) ? e.parts : [];
+    e.kind = KINDS[e.kind] ? e.kind : 'geschenk';
+    e.status = STATUS.includes(e.status) ? e.status : 'idee';
+    e.year = +e.year || (e.date ? +e.date.slice(0,4) : new Date().getFullYear());
+    e.personId = e.personId || null; e.date = e.date || null;
+    e.title = e.title || ''; e.note = e.note || ''; e.link = e.link || ''; e.occasion = e.occasion || '';
+  });
+  s.advents.forEach(a => {
+    const old = Array.isArray(a.slots) ? a.slots : [];
+    a.slots = Array.from({length:24}, (_, i) => ({text:'', done:false, ...(old[i]||{})}));
+    a.title = a.title || 'Adventskalender'; a.personId = a.personId || null;
+  });
+  s.v = 1;
+  return s;
+}
+function load(){ try{ return migrate(JSON.parse(localStorage.getItem(KEY))); }catch(e){ return defaultState(); } }
+let S = load();
+function persist(){ if(window.DEMO_NOTES) return; try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast('Speichern fehlgeschlagen: ' + e.message); } }
+function save(){ S.meta.changedAt = Date.now(); persist(); }
+
+const person = id => S.people.find(p => p.id === id);
+const entry = id => S.entries.find(e => e.id === id);
+const advent = id => S.advents.find(a => a.id === id);
+const pname = id => id ? (person(id)?.name || '?') : 'Ideen-Pool';
+const sortedPeople = () => [...S.people].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+const byDate = (a, b) => (a.date||'9999').localeCompare(b.date||'9999') || a.title.localeCompare(b.title, 'de');
+
+function occasionDate(occ, year, pid){
+  if(occ === 'Weihnachten') return `${year}-12-24`;
+  if(occ === 'Valentinstag') return `${year}-02-14`;
+  if(occ === 'Geburtstag'){ const p = person(pid); if(p?.birthday) return `${year}-${p.birthday.slice(5)}`; }
+  return null;
+}
+function guessOccasion(iso, pid){
+  if(!iso) return '';
+  const md = iso.slice(5);
+  if(md === '12-24' || md === '12-25') return 'Weihnachten';
+  if(md === '02-14') return 'Valentinstag';
+  if(person(pid)?.birthday?.slice(5) === md) return 'Geburtstag';
+  return '';
+}
+// Birthdays that have no entry on that day yet (shown as reminders in the calendar)
+function birthdayStubs(year){
+  const out = [];
+  for(const p of S.people){
+    if(!p.birthday) continue;
+    const d = `${year}-${p.birthday.slice(5)}`;
+    if(!S.entries.some(e => e.personId === p.id && e.date === d)) out.push({stub:true, personId:p.id, date:d, title:'', occasion:'Geburtstag'});
+  }
+  return out;
+}
+
+// ---------- UI state + skeleton ----------
+const U = { tab:'personen', year:new Date().getFullYear(), person:null, q:'' };
+const L = { locked:false, hiddenAt:0 };
+
+const ICON = {
+  personen:'<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.6.2 4.3 1.9 5 4.6"/></svg>',
+  kalender:'<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+  ideen:'<svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
+  advent:'<svg viewBox="0 0 24 24"><path d="M12 2.8l2.6 5.5 6 .8-4.4 4.1 1.1 6-5.3-2.9-5.3 2.9 1.1-6L3.4 9.1l6-.8z"/></svg>',
+  mehr:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>',
+  gift:'<svg viewBox="0 0 24 24"><rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5v8h14v-8M12 8.5v12M12 8.5C10.5 4 6 4.5 7.5 7.2 8.3 8.4 12 8.5 12 8.5zM12 8.5c1.5-4.5 6-4 4.5-1.3-.8 1.2-4.5 1.3-4.5 1.3z"/></svg>',
+  face:'<svg viewBox="0 0 24 24"><path d="M3 8V5.5A2.5 2.5 0 0 1 5.5 3H8M16 3h2.5A2.5 2.5 0 0 1 21 5.5V8M21 16v2.5a2.5 2.5 0 0 1-2.5 2.5H16M8 21H5.5A2.5 2.5 0 0 1 3 18.5V16M8.5 9v1.5M15.5 9v1.5M12 9v4.5h-1M9 16.5c1.8 1.4 4.2 1.4 6 0"/></svg>',
+};
+const TABS = [['personen','Personen'],['kalender','Kalender'],['ideen','Ideen'],['advent','Advent'],['mehr','Mehr']];
+
+document.body.insertAdjacentHTML('beforeend', `
+<div id="app">
+  <header id="top">
+    <div class="brand"><span class="logo">${ICON.gift}</span><h1>Geschenke</h1></div>
+    <div class="yearsw"><button data-act="yearPrev" aria-label="Vorheriges Jahr">‹</button><span id="yearLbl"></span><button data-act="yearNext" aria-label="Nächstes Jahr">›</button></div>
+  </header>
+  <main id="view"></main>
+  <button id="fab" data-act="newEntry" aria-label="Neuer Eintrag"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <nav id="tabs">${TABS.map(([k,l]) => `<button data-act="tab" data-tab="${k}">${ICON[k]}<span>${l}</span></button>`).join('')}</nav>
+</div>
+<div id="sheetWrap" hidden><div class="scrim" data-act="closeSheet"></div><div class="sheet" id="sheet" role="dialog"></div></div>
+<div id="lock" hidden></div>
+<input type="file" id="fileIn" accept="application/json,.json" hidden>
+<div id="toast"></div>`);
+
+let toastT;
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); }
+function onUpdateReady(){ toast('Update bereit – App neu öffnen'); }
+
+// ---------- render ----------
+function render(){
+  if(L.locked) return;
+  $('#yearLbl').textContent = U.year;
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === U.tab));
+  $('#fab').hidden = U.tab === 'mehr';
+  $('#top .yearsw').style.visibility = U.tab === 'mehr' ? 'hidden' : '';
+  const v = $('#view');
+  v.innerHTML = U.tab === 'personen' ? (U.person && person(U.person) ? viewPerson(person(U.person)) : viewPeople())
+    : U.tab === 'kalender' ? viewCalendar()
+    : U.tab === 'ideen' ? viewIdeas()
+    : U.tab === 'advent' ? viewAdvent()
+    : viewMore();
+  if(U.tab === 'ideen') renderIdeaList();
+}
+
+function statusDots(list){
+  const c = {}; list.forEach(e => { if(e.title) c[e.status] = (c[e.status]||0) + 1; });
+  return STATUS.filter(s => c[s]).map(s => `<span class="mini st-${s}">${c[s]} ${STATUS_L[s]}</span>`).join('');
+}
+const sum = list => list.reduce((t, e) => t + (+e.price || 0), 0);
+
+function entryHtml(e, opt={}){
+  const parts = e.parts.length ? `<ul class="parts">${e.parts.map(p => `<li><button class="chk ${p.done?'on':''}" data-act="togglePart" data-id="${e.id}" data-part="${p.id}" aria-label="erledigt"></button><span class="${p.done?'done':''}">${esc(p.title)}</span></li>`).join('')}</ul>` : '';
+  const meta = [
+    opt.who ? `<span>${esc(pname(e.personId))}${opt.year ? ' · ' + e.year : ''}</span>` : '',
+    e.price ? `<span>${chf(e.price)}</span>` : '',
+    e.link ? `<a href="${esc(e.link)}" target="_blank" rel="noopener">Link ↗</a>` : '',
+    e.note ? `<span class="note">${esc(e.note)}</span>` : '',
+  ].filter(Boolean).join('');
+  return `<div class="entry st-${e.status}" data-act="editEntry" data-id="${e.id}">
+    <div class="ehead">
+      ${e.kind !== 'geschenk' ? `<span class="kind k-${e.kind}">${KINDS[e.kind]}</span>` : ''}
+      <span class="etitle">${e.title ? esc(e.title) : '<i>Noch nichts geplant</i>'}</span>
+      ${e.title ? `<button class="chip st-${e.status}" data-act="cycleStatus" data-id="${e.id}">${STATUS_L[e.status]}</button>` : ''}
+    </div>${parts}${meta ? `<div class="emeta">${meta}</div>` : ''}</div>`;
+}
+
+function upcoming(limit){
+  const t = today(), y = new Date().getFullYear(), groups = new Map();
+  const list = [...S.entries.filter(e => e.date && e.date >= t && e.status !== 'verschenkt'),
+                ...birthdayStubs(y).filter(s => s.date >= t), ...birthdayStubs(y+1)];
+  for(const e of list){
+    const k = e.date + '|' + (e.personId||'');
+    if(!groups.has(k)) groups.set(k, {date:e.date, personId:e.personId, items:[]});
+    groups.get(k).items.push(e);
+  }
+  for(const a of S.advents) if(a.date && a.date >= t) groups.set('adv'+a.id, {date:a.date, personId:a.personId, advent:a, items:[]});
+  return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, limit);
+}
+
+function backupBanner(){
+  const m = S.meta;
+  if(!S.entries.length || m.changedAt <= m.backupAt) return '';
+  const age = m.backupAt ? Math.floor((Date.now() - m.backupAt) / 864e5) : null;
+  if(age !== null && age < 7) return '';
+  return `<div class="banner"><span>${age === null ? 'Noch kein Backup gemacht.' : `Letztes Backup vor ${age} Tagen.`}</span><button data-act="tab" data-tab="mehr">Sichern</button></div>`;
+}
+
+function viewPeople(){
+  if(!S.people.length) return `<div class="empty">
+      <div class="emptyart">${ICON.gift}</div>
+      <h2>Noch keine Personen</h2><p>Leg die Leute an, die du beschenkst, oder übernimm deine bisherigen Notizen.</p>
+      <button class="primary" data-act="newPerson">Person hinzufügen</button>
+      <button class="ghost" data-act="importNotes">Aus Notizen importieren</button>
+      <button class="ghost" data-act="importFile">Backup-Datei laden</button></div>`;
+  const up = upcoming(4);
+  const upHtml = up.length ? `<h3 class="sec">Demnächst</h3><div class="upcoming">${up.map(g => {
+      const d = dateObj(g.date), n = days(g.date);
+      const what = g.advent ? esc(g.advent.title)
+        : g.items.filter(e => e.title).map(e => esc(e.title)).join(', ') || `<i>${g.items[0]?.occasion === 'Geburtstag' ? 'Geburtstag – noch nichts geplant' : 'noch nichts geplant'}</i>`;
+      return `<button class="up" data-act="${g.personId ? 'openPerson' : 'tab'}" data-id="${g.personId||''}" data-tab="advent">
+        <span class="cal"><b>${d.getDate()}</b><small>${MONTHS[d.getMonth()].slice(0,3)}</small></span>
+        <span class="upmain"><b>${esc(g.personId ? pname(g.personId) : (g.advent ? 'Adventskalender' : ''))}</b><small>${what}</small></span>
+        <span class="when ${n <= 7 ? 'soon' : ''}">${rel(n)}</span></button>`; }).join('')}</div>` : '';
+
+  const cards = S.people.map(p => {
+    const list = S.entries.filter(e => e.personId === p.id && e.year === U.year);
+    const next = list.filter(e => e.date && e.date >= today()).sort(byDate)[0];
+    const bday = p.birthday ? `${U.year}-${p.birthday.slice(5)}` : null;
+    const firstDate = [next?.date, bday && bday >= today() ? bday : null].filter(Boolean).sort()[0] || list.filter(e => e.date).sort(byDate)[0]?.date || null;
+    return {p, list, firstDate};
+  }).sort((a, b) => (a.firstDate||'9999').localeCompare(b.firstDate||'9999') || a.p.name.localeCompare(b.p.name, 'de'));
+
+  return backupBanner() + upHtml + `<div class="sechead"><h3 class="sec">Personen · ${U.year}</h3><button class="link" data-act="newPerson">+ Person</button></div>
+    <div class="people">${cards.map(({p, list, firstDate}) => {
+      const s = sum(list);
+      const sub = firstDate ? `${fmt(firstDate)} · ${guessOccasion(firstDate, p.id) || (list.find(e => e.date === firstDate)?.occasion) || 'Termin'}` : (list.length ? `${list.length} Einträge` : 'Noch nichts für ' + U.year);
+      return `<button class="pcard" data-act="openPerson" data-id="${p.id}">
+        <span class="av" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
+        <span class="pmain"><b>${esc(p.name)}</b><small>${esc(sub)}</small><span class="dots">${statusDots(list)}</span></span>
+        <span class="pside">${s ? `<small>${chf(s)}</small>` : ''}<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span></button>`; }).join('')}</div>`;
+}
+
+function viewPerson(p){
+  const mine = S.entries.filter(e => e.personId === p.id);
+  const yearList = mine.filter(e => e.year === U.year);
+  const dated = yearList.filter(e => e.date).sort(byDate);
+  const ideas = yearList.filter(e => !e.date).sort(byDate);
+  const groups = new Map();
+  dated.forEach(e => { if(!groups.has(e.date)) groups.set(e.date, []); groups.get(e.date).push(e); });
+  const bday = p.birthday ? `${U.year}-${p.birthday.slice(5)}` : null;
+  if(bday && !groups.has(bday)) groups.set(bday, []);
+  const dates = [...groups.keys()].sort();
+  const past = mine.filter(e => e.year !== U.year).sort((a, b) => b.year - a.year || byDate(a, b));
+  const pastYears = [...new Set(past.map(e => e.year))];
+  const s = sum(yearList);
+  const age = p.birthday && +p.birthday.slice(0,4) > 1900 ? U.year - +p.birthday.slice(0,4) : null;
+
+  return `<button class="back" data-act="closePerson"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Personen</button>
+    <div class="phead">
+      <span class="av big" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
+      <div><h2>${esc(p.name)}</h2><small>${p.birthday ? `🎂 ${fmt(p.birthday).slice(0,6)}${age ? ` · wird ${age}` : ''}` : ''}${s ? `${p.birthday ? ' · ' : ''}${chf(s)} in ${U.year}` : ''}</small></div>
+      <button class="ghost sm" data-act="editPerson" data-id="${p.id}">Bearbeiten</button>
+    </div>
+    ${p.note ? `<div class="pnote">${esc(p.note)}</div>` : ''}
+    ${dates.map(d => {
+      const list = groups.get(d), occ = list.find(e => e.occasion)?.occasion || guessOccasion(d, p.id), n = days(d);
+      return `<div class="dgroup ${n < 0 ? 'past' : ''}"><div class="dhead"><b>${fmt(d)}</b><span>${esc(occ)}</span><small>${rel(n)}</small>
+        <button class="link" data-act="newEntry" data-person="${p.id}" data-date="${d}">+</button></div>
+        ${list.length ? list.map(e => entryHtml(e)).join('') : `<div class="entry ghostentry" data-act="newEntry" data-person="${p.id}" data-date="${d}"><i>Noch nichts geplant – tippen zum Eintragen</i></div>`}</div>`; }).join('')}
+    <div class="dgroup"><div class="dhead"><b>Ideen</b><span>ohne Datum</span><button class="link" data-act="newEntry" data-person="${p.id}">+</button></div>
+      ${ideas.length ? ideas.map(e => entryHtml(e)).join('') : `<div class="entry ghostentry" data-act="newEntry" data-person="${p.id}"><i>Idee notieren…</i></div>`}</div>
+    ${pastYears.length ? `<h3 class="sec">Andere Jahre</h3>${pastYears.map(y => `<div class="dgroup"><div class="dhead"><b>${y}</b><button class="link txt" data-act="setYear" data-year="${y}">ansehen</button></div>
+      ${past.filter(e => e.year === y).map(e => entryHtml(e)).join('')}</div>`).join('')}` : ''}`;
+}
+
+function viewCalendar(){
+  const list = [...S.entries.filter(e => e.year === U.year && e.date), ...birthdayStubs(U.year)];
+  const adv = S.advents.filter(a => a.year === U.year && a.date);
+  if(!list.length && !adv.length) return `<div class="empty"><div class="emptyart">${ICON.kalender}</div><h2>Keine Termine ${U.year}</h2><p>Einträge mit Datum und Geburtstage erscheinen hier.</p></div>`;
+  const byDay = new Map();
+  for(const e of list){ if(!byDay.has(e.date)) byDay.set(e.date, []); byDay.get(e.date).push(e); }
+  for(const a of adv){ if(!byDay.has(a.date)) byDay.set(a.date, []); byDay.get(a.date).push({advent:a}); }
+  const dates = [...byDay.keys()].sort();
+  let html = '', month = -1;
+  for(const d of dates){
+    const o = dateObj(d);
+    if(o.getMonth() !== month){ month = o.getMonth(); html += `<h3 class="sec">${MONTHS[month]}</h3>`; }
+    const items = byDay.get(d), n = days(d);
+    const perPerson = new Map();
+    items.forEach(x => { const k = x.advent ? 'adv' + x.advent.id : (x.personId||''); if(!perPerson.has(k)) perPerson.set(k, []); perPerson.get(k).push(x); });
+    html += `<div class="cday ${n < 0 ? 'past' : ''} ${n === 0 ? 'today' : ''}">
+      <div class="cdate"><b>${o.getDate()}</b><small>${WD[o.getDay()]}</small></div>
+      <div class="citems">${[...perPerson.entries()].map(([k, xs]) => {
+        if(xs[0].advent){ const a = xs[0].advent; const f = a.slots.filter(s => s.text).length;
+          return `<button class="citem" data-act="tab" data-tab="advent"><b>${esc(a.title)}</b><small>${a.personId ? 'für ' + esc(pname(a.personId)) + ' · ' : ''}${f}/24 gefüllt</small></button>`; }
+        const pid = xs[0].personId, occ = xs.find(x => x.occasion)?.occasion || guessOccasion(d, pid);
+        return `<button class="citem" data-act="${pid ? 'openPerson' : 'tab'}" data-id="${pid||''}" data-tab="ideen"><b>${esc(pname(pid))}${occ ? ` <span>· ${esc(occ)}</span>` : ''}</b>
+          <small>${xs.map(x => x.title ? `<span class="dot st-${x.status}"></span>${esc(x.title)}` : '<i>noch nichts geplant</i>').join('<br>')}</small></button>`; }).join('')}</div>
+      <div class="crel">${rel(n)}</div></div>`;
+  }
+  return html;
+}
+
+function viewIdeas(){
+  return `<div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="q" type="search" placeholder="Alle Jahre durchsuchen…" value="${esc(U.q)}" autocomplete="off"></div>
+    <div id="ideaList"></div>`;
+}
+function renderIdeaList(){
+  const box = $('#ideaList'); if(!box) return;
+  const q = U.q.trim().toLowerCase();
+  if(q){
+    const hits = S.entries.filter(e => [e.title, e.note, pname(e.personId), ...e.parts.map(p => p.title)].join(' ').toLowerCase().includes(q))
+      .sort((a, b) => b.year - a.year || byDate(a, b));
+    box.innerHTML = hits.length ? `<h3 class="sec">${hits.length} Treffer</h3>` + hits.map(e => entryHtml(e, {who:true, year:true})).join('') : `<p class="muted center">Nichts gefunden.</p>`;
+    return;
+  }
+  const pool = S.entries.filter(e => !e.personId && e.status !== 'verschenkt').sort(byDate);
+  const ideas = S.entries.filter(e => e.personId && e.year === U.year && e.status === 'idee' && e.title);
+  const byP = new Map(); ideas.forEach(e => { if(!byP.has(e.personId)) byP.set(e.personId, []); byP.get(e.personId).push(e); });
+  box.innerHTML = `<div class="sechead"><h3 class="sec">Ideen-Pool</h3><button class="link" data-act="newEntry" data-pool="1">+ Idee</button></div>
+    <p class="muted small">Ideen, die noch niemandem zugeordnet sind. Tippen → Person wählen.</p>
+    ${pool.length ? pool.map(e => entryHtml(e)).join('') : `<div class="entry ghostentry" data-act="newEntry" data-pool="1"><i>Spontane Idee festhalten…</i></div>`}
+    ${[...byP.entries()].sort((a, b) => pname(a[0]).localeCompare(pname(b[0]), 'de')).map(([pid, list]) =>
+      `<div class="sechead"><h3 class="sec">${esc(pname(pid))}</h3><button class="link" data-act="openPerson" data-id="${pid}">öffnen</button></div>${list.sort(byDate).map(e => entryHtml(e)).join('')}`).join('')}`;
+}
+
+function viewAdvent(){
+  const list = S.advents.filter(a => a.year === U.year);
+  const add = `<button class="primary" data-act="newAdvent">+ Adventskalender ${U.year}</button>`;
+  if(!list.length) return `<div class="empty"><div class="emptyart">${ICON.advent}</div><h2>Kein Adventskalender ${U.year}</h2><p>24 Türchen planen, füllen und abhaken.</p>${add}</div>`;
+  return list.map(a => {
+    const filled = a.slots.filter(s => s.text).length, ready = a.slots.filter(s => s.done).length;
+    return `<section class="advent">
+      <div class="ahead"><div><h2>${esc(a.title)}</h2><small>${a.personId ? 'für ' + esc(pname(a.personId)) : 'ohne Person'}${a.date ? ' · ' + fmt(a.date) : ''}</small></div>
+        <button class="ghost sm" data-act="editAdvent" data-id="${a.id}">Bearbeiten</button></div>
+      <div class="aprog"><span style="width:${filled/24*100}%"></span><span class="r" style="width:${ready/24*100}%"></span></div>
+      <small class="muted">${filled}/24 geplant · ${ready}/24 bereit</small>
+      <div class="agrid">${a.slots.map((s, i) => `<button class="tile ${s.text ? 'filled' : ''} ${s.done ? 'done' : ''}" data-act="editSlot" data-id="${a.id}" data-i="${i}">
+        <span class="n">${i+1}</span><span class="t">${esc(s.text)}</span></button>`).join('')}</div></section>`; }).join('') + `<div class="center">${add}</div>`;
+}
+
+function viewMore(){
+  const st = S.settings, m = S.meta;
+  const bAge = m.backupAt ? `${fmt(isoOf(new Date(m.backupAt)))} (${rel(-Math.floor((Date.now() - m.backupAt) / 864e5))})` : 'noch nie';
+  const unsaved = m.changedAt > m.backupAt && S.entries.length;
+  const lockOk = !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext);
+  const Ld = window.GiftLoader;
+  return `<h2 class="ptitle">Mehr</h2>
+  <div class="card">
+    <h3>${ICON.face} Face ID</h3>
+    ${st.lock ? `<p>Die App ist mit Face ID geschützt. Gesperrt wird ${st.lockAfter === 0 ? 'sofort' : `nach ${st.lockAfter >= 60 ? st.lockAfter/60 + ' Min.' : st.lockAfter + ' Sek.'}`} im Hintergrund.</p>
+      <div class="seg" id="lockAfterSeg">${[[0,'Sofort'],[60,'1 Min.'],[300,'5 Min.'],[900,'15 Min.']].map(([v,l]) => `<button class="${st.lockAfter === v ? 'on' : ''}" data-act="lockAfter" data-v="${v}">${l}</button>`).join('')}</div>
+      <div class="grid2"><button data-act="lockNow">Jetzt sperren</button><button data-act="lockOff">Ausschalten</button></div>`
+    : lockOk ? `<p>Beim Öffnen der App wird Face ID verlangt. Dazu legt die App einen Passkey an (bleibt im iCloud-Schlüsselbund).</p><button class="primary" data-act="lockOn">Face ID einschalten</button>`
+    : `<p class="muted">Auf diesem Gerät/Browser nicht verfügbar. Auf dem iPhone über die installierte App (Safari → Zum Home-Bildschirm).</p>`}
+  </div>
+  <div class="card">
+    <h3>Daten & Backup</h3>
+    <p>${S.people.length} Personen · ${S.entries.length} Einträge · ${S.advents.length} Adventskalender<br>Letztes Backup: <b>${bAge}</b>${unsaved ? ' · <span class="warn">ungesicherte Änderungen</span>' : ''}</p>
+    <button class="primary" data-act="icloudSave">In iCloud sichern (Kurzbefehl)</button>
+    <div class="grid2"><button data-act="exportFile">Als .json exportieren</button><button data-act="importFile">.json laden</button></div>
+    <div class="grid2"><button data-act="copyAll">Alles kopieren</button><button data-act="pasteAll">Aus Zwischenablage</button></div>
+    <button data-act="importNotes">Aus Notizen importieren…</button>
+    <details><summary>Kurzbefehl «${esc(st.shortcut)}» einrichten</summary><ol class="small">
+      <li>App <b>Kurzbefehle</b> → neuer Kurzbefehl, Name <b>${esc(st.shortcut)}</b>.</li>
+      <li>Aktion <b>Zwischenablage abrufen</b>.</li>
+      <li>Aktion <b>Datei sichern</b> → iCloud Drive / <b>Geschenke/data.json</b>, «Fragen, wo gesichert werden soll» aus, «Überschreiben» an.</li>
+      <li>Optional nochmals <b>Datei sichern</b> nach <b>Geschenke/backups/</b> mit dem aktuellen Datum im Namen.</li>
+      <li>Beim ersten Lauf <b>Immer erlauben</b> wählen.</li></ol>
+      <label class="fld"><span>Name des Kurzbefehls</span><input id="scName" value="${esc(st.shortcut)}"></label></details>
+  </div>
+  ${Ld ? `<div class="card"><h3>App-Version</h3><p class="small">Version <code>${esc((Ld.sha||'').slice(0,7))}</code>${Ld.pinned ? ' · Updates pausiert' : ''}</p>
+    <div class="grid2"><button data-act="checkUpd">Nach Updates suchen</button>${Ld.pinned ? '<button data-act="unpin">Updates fortsetzen</button>' : Ld.hasPrevious ? '<button data-act="rollback">Vorherige Version</button>' : ''}</div></div>` : ''}
+  <div class="card"><h3>Gefahrenzone</h3><button class="danger" data-act="wipe">Alle Daten auf diesem Gerät löschen</button></div>
+  <p class="muted small center">Alles bleibt auf diesem Gerät. Nichts wird an einen Server geschickt.</p>`;
+}
+
+// ---------- sheets ----------
+function openSheet(html){ $('#sheet').innerHTML = html; $('#sheetWrap').hidden = false; requestAnimationFrame(() => $('#sheetWrap').classList.add('on')); }
+function closeSheet(){ const w = $('#sheetWrap'); w.classList.remove('on'); setTimeout(() => { if(!w.classList.contains('on')){ w.hidden = true; $('#sheet').innerHTML = ''; } }, 220); }
+const shead = t => `<div class="shead"><h2>${t}</h2><button class="x" data-act="closeSheet" aria-label="Schliessen">✕</button></div>`;
+const segHtml = (name, opts, cur) => `<div class="seg" data-name="${name}">${opts.map(([v, l]) => `<button type="button" class="${v === cur ? 'on' : ''} ${name === 'status' ? 'st-' + v : ''}" data-act="seg" data-v="${v}">${l}</button>`).join('')}</div>`;
+const segVal = name => $(`#sheet .seg[data-name="${name}"] .on`)?.dataset.v;
+const peopleOptions = cur => `<option value="">Ideen-Pool (noch offen)</option>${sortedPeople().map(p => `<option value="${p.id}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="__new">+ Neue Person…</option>`;
+const partRow = p => `<div class="partrow" data-pid="${p.id}"><input value="${esc(p.title)}" placeholder="Teil"><button type="button" class="x" data-act="rmPart" aria-label="entfernen">−</button></div>`;
+
+function openEntry(e){
+  const isNew = !e.id;
+  openSheet(shead(isNew ? 'Neuer Eintrag' : 'Eintrag bearbeiten') + `<form id="ef" onsubmit="return false" data-id="${e.id||''}">
+    <label class="fld"><span>Was?</span><input name="title" value="${esc(e.title)}" placeholder="z.B. Buch, Konzert, Fondue-Abend…" autocomplete="off"></label>
+    ${segHtml('kind', Object.entries(KINDS), e.kind)}
+    <label class="fld"><span>Für</span><select name="personId">${peopleOptions(e.personId)}</select></label>
+    ${segHtml('status', STATUS.map(s => [s, STATUS_L[s]]), e.status)}
+    <div class="two"><label class="fld"><span>Anlass</span><select name="occasion"><option value="">–</option>${OCCASIONS.map(o => `<option ${o === e.occasion ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+      <label class="fld"><span>Datum</span><input type="date" name="date" value="${e.date||''}"></label></div>
+    <div class="two"><label class="fld"><span>Jahr</span><input name="year" type="number" inputmode="numeric" value="${e.year}"></label>
+      <label class="fld"><span>Preis (CHF)</span><input name="price" inputmode="decimal" value="${e.price ?? ''}" placeholder="optional"></label></div>
+    <label class="fld"><span>Link</span><input name="link" type="url" value="${esc(e.link)}" placeholder="https://…"></label>
+    <label class="fld"><span>Notiz</span><textarea name="note" rows="2" placeholder="Grösse, Farbe, wo kaufen…">${esc(e.note)}</textarea></label>
+    <div class="fld"><span>Teile</span><div id="partsEd">${e.parts.map(partRow).join('')}</div><button type="button" class="link" data-act="addPart">+ Teil hinzufügen</button></div>
+    <div class="actions">${isNew ? '' : `<button type="button" class="danger" data-act="delEntry" data-id="${e.id}">Löschen</button>`}
+      <button type="button" class="primary" data-act="saveEntry">Speichern</button></div></form>`);
+  window._entryDraft = e;
+  if(isNew) setTimeout(() => $('#ef [name=title]')?.focus(), 250);
+}
+function newEntryDraft(pid, date){
+  const y = date ? +date.slice(0,4) : U.year;
+  return {id:null, personId:pid||null, year:y, date:date||null, occasion:guessOccasion(date, pid), kind:'geschenk', status: date ? 'geplant' : 'idee', title:'', price:null, link:'', note:'', parts:[]};
+}
+function saveEntryForm(){
+  const f = $('#ef'), v = n => f.elements[n].value.trim();
+  const draft = window._entryDraft || {};
+  const title = v('title'), date = v('date') || null;
+  if(!title && !date){ toast('Bitte etwas eintragen'); return; }
+  let pid = v('personId'); if(pid === '__new') pid = '';
+  const price = parseFloat(v('price').replace(/['\s]/g, '').replace(',', '.'));
+  const parts = $$('#partsEd .partrow').map(r => ({id:r.dataset.pid, title:$('input', r).value.trim(), done:(draft.parts||[]).find(p => p.id === r.dataset.pid)?.done || false})).filter(p => p.title);
+  const data = { title, date, personId:pid || null, occasion:v('occasion'), kind:segVal('kind') || 'geschenk', status:segVal('status') || 'idee',
+    year: date ? +date.slice(0,4) : (+v('year') || U.year), price: isFinite(price) ? price : null, link:v('link'), note:v('note'), parts };
+  if(data.link && !/^https?:\/\//i.test(data.link)) data.link = 'https://' + data.link;
+  const id = f.dataset.id;
+  if(id){ Object.assign(entry(id), data); } else S.entries.push({id:uid(), created:Date.now(), ...data});
+  save(); closeSheet(); render(); toast('Gespeichert');
+}
+
+function openPersonForm(p){
+  p = p || {id:null, name:'', birthday:null, note:''};
+  const n = S.entries.filter(e => e.personId === p.id).length;
+  openSheet(shead(p.id ? 'Person bearbeiten' : 'Neue Person') + `<form id="pf" onsubmit="return false" data-id="${p.id||''}">
+    <label class="fld"><span>Name</span><input name="name" value="${esc(p.name)}" autocomplete="off" placeholder="Name"></label>
+    <label class="fld"><span>Geburtstag (optional)</span><input name="birthday" type="date" value="${p.birthday||''}"></label>
+    <label class="fld"><span>Notizen</span><textarea name="note" rows="3" placeholder="Grössen, Vorlieben, hat schon…, No-Gos">${esc(p.note)}</textarea></label>
+    <div class="actions">${p.id ? `<button type="button" class="danger" data-act="delPerson" data-id="${p.id}" data-n="${n}">Löschen</button>` : ''}
+      <button type="button" class="primary" data-act="savePerson">Speichern</button></div></form>`);
+  if(!p.id) setTimeout(() => $('#pf [name=name]')?.focus(), 250);
+}
+
+function openAdventForm(a){
+  a = a || {id:null, title:'Adventskalender', personId:null, date:`${U.year}-12-01`};
+  openSheet(shead(a.id ? 'Adventskalender' : 'Neuer Adventskalender') + `<form id="af" onsubmit="return false" data-id="${a.id||''}">
+    <label class="fld"><span>Titel</span><input name="title" value="${esc(a.title)}"></label>
+    <label class="fld"><span>Für</span><select name="personId">${peopleOptions(a.personId).replace('Ideen-Pool (noch offen)', '– niemand –').replace(/<option value="__new">.*?<\/option>/, '')}</select></label>
+    <label class="fld"><span>Übergabe am</span><input name="date" type="date" value="${a.date||''}"></label>
+    <div class="actions">${a.id ? `<button type="button" class="danger" data-act="delAdvent" data-id="${a.id}">Löschen</button>` : ''}<button type="button" class="primary" data-act="saveAdvent">Speichern</button></div></form>`);
+}
+function openSlot(aid, i){
+  const a = advent(aid), s = a.slots[i];
+  openSheet(shead(`Türchen ${i+1}`) + `<form id="sf" onsubmit="return false">
+    <label class="fld"><span>Inhalt</span><input name="text" value="${esc(s.text)}" placeholder="Was kommt rein?" autocomplete="off"></label>
+    <label class="toggle"><input type="checkbox" name="done" ${s.done ? 'checked' : ''}><span>Bereit (gekauft / verpackt)</span></label>
+    <div class="actions">${i > 0 ? `<button type="button" data-act="slotGo" data-id="${aid}" data-i="${i-1}">‹ ${i}</button>` : ''}
+      <button type="button" class="primary" data-act="slotGo" data-id="${aid}" data-i="${i}" data-stay="1">Speichern</button>
+      ${i < 23 ? `<button type="button" data-act="slotGo" data-id="${aid}" data-i="${i+1}">${i+2} ›</button>` : ''}</div></form>`);
+  window._slot = {aid, i};
+  setTimeout(() => $('#sf [name=text]')?.focus(), 250);
+}
+
+// ---------- notes import ----------
+const BULLET = /^(\s*)(?:[*•◦▪·‣-]|\d+[.)])\s+(.*)$/;
+const DATE_RE = /^(\d{1,2}|XX)\.(\d{1,2})\.(\d{4})(\?)?\s*(?:\(([^)]*)\))?\s*(?:[–—-]\s*(.*))?$/i;
+function parseNotes(text, defYear){
+  const out = {people:[], entries:[], advents:[]};
+  const t0 = today();
+  const getPerson = name => {
+    const k = name.toLowerCase();
+    let p = out.people.find(x => x.name.toLowerCase() === k) || S.people.find(x => x.name.toLowerCase() === k);
+    if(!p){ p = {id:uid(), name, birthday:null, note:''}; out.people.push(p); }
+    return p;
+  };
+  let section = null, pid = null, curDate = null, curYear = defYear, sectionDate = null, last = null, adv = null, placeholder = null;
+  const add = (title, extra={}) => {
+    let kind = 'geschenk';
+    if(/^aktivit[aä]t\s*:\s*/i.test(title)){ kind = 'aktivitaet'; title = title.replace(/^aktivit[aä]t\s*:\s*/i, ''); }
+    else if(/^geschenk\s*:\s*/i.test(title)) title = title.replace(/^geschenk\s*:\s*/i, '');
+    if(/gutschein/i.test(title)) kind = 'gutschein';
+    title = title.replace(/\s*:\s*$/, '');
+    const date = extra.date !== undefined ? extra.date : curDate;
+    const e = {id:uid(), created:Date.now(), personId:pid, year: date ? +date.slice(0,4) : curYear, date, occasion:'', kind,
+      status: section === 'past' ? 'verschenkt' : !date ? 'idee' : date < t0 ? 'verschenkt' : 'geplant',
+      title, price:null, link:'', note:extra.note || '', parts:[]};
+    if(/\?$/.test(title) && e.status === 'geplant') e.status = 'idee';
+    // the first gift after a bare date fills that date's placeholder
+    if(placeholder && placeholder.personId === pid && placeholder.date === date && date){ Object.assign(placeholder, {title, kind, status:e.status}); last = placeholder; placeholder = null; return; }
+    out.entries.push(e); last = e;
+  };
+  const advSlots = line => { const t = line.split(/(?:^|\s+)(\d{1,2}):(?=\s|$)/); for(let k = 1; k < t.length; k += 2){ const i = +t[k] - 1, txt = (t[k+1]||'').trim(); if(i >= 0 && i < 24 && txt) adv.slots[i] = {text:txt, done:false}; } };
+
+  for(const raw of text.replace(/\r/g, '').split('\n')){
+    if(!raw.trim()) continue;
+    const b = raw.match(BULLET);
+    if(adv && /^\s*(?:[*•-]\s*)?\d{1,2}:/.test(raw)){ advSlots(raw.replace(/^\s*[*•-]\s*/, '')); continue; }
+    if(!b){
+      const t = raw.trim(); adv = null; last = null; placeholder = null;
+      if(/^adventskalender/i.test(t)){
+        const d = t.match(/(\d{1,2}|XX)\.(\d{1,2})\.(\d{4})/i);
+        adv = {id:uid(), title:'Adventskalender', personId:null, year: d ? +d[3] : defYear, date: d && /^\d/.test(d[1]) ? `${d[3]}-${pad(d[2])}-${pad(d[1])}` : null, slots:Array.from({length:24}, () => ({text:'', done:false}))};
+        out.advents.push(adv); pid = null; section = 'advent'; continue;
+      }
+      if(/^bisherig/i.test(t)){ section = 'past'; pid = null; curDate = null; curYear = defYear - 1; continue; }
+      const hd = t.match(/^(weitere\s+)?geschenke\b(.*)$/i);
+      if(hd){ const d = hd[2].match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/); sectionDate = d ? `${d[3]}-${pad(d[2])}-${pad(d[1])}` : null; section = 'gifts'; pid = null; continue; }
+      if(section === 'past' || section === 'advent') section = 'gifts';
+      pid = getPerson(t.replace(/:$/, '')).id; curDate = sectionDate; curYear = sectionDate ? +sectionDate.slice(0,4) : defYear;
+      continue;
+    }
+    const indent = b[1].replace(/\t/g, '   ').length, body = b[2].trim();
+    if(indent >= 2 && last){ last.parts.push({id:uid(), title:body, done:false}); continue; }
+    if(/^\d{4}$/.test(body)){ curYear = +body; curDate = null; continue; }
+    const dm = body.match(DATE_RE);
+    if(dm && !/^xx$/i.test(dm[1])){
+      const iso = `${dm[3]}-${pad(dm[2])}-${pad(dm[1])}`;
+      const note = [dm[4] ? 'Datum unsicher' : '', dm[5] || ''].filter(Boolean).join(' · ');
+      curDate = iso; curYear = +dm[3];
+      if(dm[6]){ placeholder = null; add(dm[6].trim(), {date:iso, note}); }
+      else { const e = {id:uid(), created:Date.now(), personId:pid, year:curYear, date:iso, occasion:'', kind:'geschenk', status:'geplant', title:'', price:null, link:'', note, parts:[]};
+        out.entries.push(e); placeholder = e; last = null; }
+      continue;
+    }
+    add(body);
+  }
+  out.entries.forEach(e => { e.occasion = e.date ? (guessOccasion(e.date, e.personId) || '') : ''; });
+  return out;
+}
+function openNotesImport(){
+  openSheet(shead('Aus Notizen importieren') + `<p class="small muted">Füge deine Liste ein (z.B. aus Apple Notizen). Erkannt werden: Personen als Überschrift, «* 24.12.2026 – Geschenk», Ideen ohne Datum, Unterpunkte als Teile, «Aktivität:», «Gutschein», «Bisherig» und «Adventskalender – … 01: … 02: …».</p>
+    <textarea id="notesIn" rows="10" placeholder="Person 01&#10;* 24.12.2026 – Buch&#10;* Idee ohne Datum"></textarea>
+    <label class="fld"><span>Jahr für Einträge ohne Datum</span><input id="notesYear" type="number" value="${U.year}"></label>
+    <div id="notesPrev"></div>
+    <div class="actions"><button type="button" data-act="notesPaste">Einfügen</button><button type="button" class="primary" data-act="notesParse">Vorschau</button></div>`);
+}
+function notesPreview(){
+  const r = parseNotes($('#notesIn').value, +$('#notesYear').value || U.year);
+  window._notes = r;
+  const names = id => r.people.find(p => p.id === id)?.name || pname(id);
+  const per = new Map(); r.entries.forEach(e => { const k = names(e.personId); per.set(k, (per.get(k)||0) + 1); });
+  $('#notesPrev').innerHTML = `<div class="card soft"><b>${r.people.length} neue Personen · ${r.entries.length} Einträge · ${r.advents.length} Adventskalender</b>
+    <ul class="small">${[...per.entries()].map(([k, n]) => `<li>${esc(k)}: ${n}</li>`).join('')}${r.advents.map(a => `<li>Adventskalender ${a.year}: ${a.slots.filter(s => s.text).length}/24</li>`).join('')}</ul>
+    <button class="primary" data-act="notesApply" ${r.entries.length || r.advents.length || r.people.length ? '' : 'disabled'}>Übernehmen</button></div>`;
+}
+
+// ---------- backup ----------
+function backupJson(){ return JSON.stringify({app:'geschenke', exportedAt:new Date().toISOString(), ...S}, null, 1); }
+function markBackup(){ S.meta.backupAt = Date.now(); persist(); }
+function restoreFrom(d, source){
+  if(!d || !Array.isArray(d.people) || !Array.isArray(d.entries)) throw new Error('keine Geschenke-Daten');
+  if(!confirm(`${d.people.length} Personen und ${d.entries.length} Einträge aus ${source} laden?\nDas ersetzt die Daten auf diesem Gerät.`)) return;
+  const sec = {lock:S.settings.lock, credId:S.settings.credId, pinHash:S.settings.pinHash, lockAfter:S.settings.lockAfter};
+  S = migrate(d); Object.assign(S.settings, sec); S.meta.backupAt = Date.now(); S.meta.changedAt = S.meta.backupAt - 1; persist();
+  U.person = null; U.tab = 'personen'; render(); toast('Daten geladen');
+}
+function icloudSave(){
+  if(!navigator.clipboard?.writeText){ toast('Zwischenablage nicht verfügbar'); return; }
+  navigator.clipboard.writeText(backupJson()).then(() => {
+    markBackup(); render();
+    location.href = 'shortcuts://run-shortcut?name=' + encodeURIComponent(S.settings.shortcut) + '&input=clipboard';
+  }, e => toast('Kopieren fehlgeschlagen: ' + e.message));
+}
+async function exportFile(){
+  const name = `geschenke-${today()}.json`, blob = new Blob([backupJson()], {type:'application/json'});
+  const file = new File([blob], name, {type:'application/json'});
+  try{
+    if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file], title:name}); markBackup(); render(); return; }
+  }catch(e){ if(e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000); markBackup(); render();
+}
+
+// ---------- Face ID (WebAuthn passkey on this device) ----------
+const b64u = {
+  enc: buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0)),
+};
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const hashPin = async pin => b64u.enc(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('geschenke:' + pin)));
+const lockOn = () => !!(S.settings.lock && S.settings.credId);
+
+async function faceCheck(){
+  await navigator.credentials.get({publicKey:{ challenge:rand(32), timeout:60000, userVerification:'required',
+    allowCredentials:[{type:'public-key', id:b64u.dec(S.settings.credId), transports:['internal','hybrid']}] }});
+}
+function openLockSetup(){
+  openSheet(shead('Face ID einschalten') + `<p class="small">Lege zuerst einen <b>Ersatz-Code</b> (4–8 Ziffern) fest. Den brauchst du nur, falls Face ID mal nicht klappt.</p>
+    <label class="fld"><span>Ersatz-Code</span><input id="pin1" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"></label>
+    <label class="fld"><span>Nochmals</span><input id="pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"></label>
+    <div class="actions"><button class="primary" data-act="lockCreate">Weiter mit Face ID</button></div>`);
+}
+async function lockCreate(){
+  const p1 = $('#pin1').value, p2 = $('#pin2').value;
+  if(!/^\d{4,8}$/.test(p1)){ toast('Code: 4–8 Ziffern'); return; }
+  if(p1 !== p2){ toast('Codes stimmen nicht überein'); return; }
+  try{
+    const cred = await navigator.credentials.create({publicKey:{
+      challenge:rand(32), rp:{name:'Geschenke'}, timeout:60000,
+      user:{id:rand(16), name:'Geschenke', displayName:'Geschenke'},
+      pubKeyCredParams:[{type:'public-key', alg:-7}, {type:'public-key', alg:-257}],
+      authenticatorSelection:{authenticatorAttachment:'platform', userVerification:'required', residentKey:'preferred'} }});
+    S.settings.credId = b64u.enc(cred.rawId); S.settings.pinHash = await hashPin(p1); S.settings.lock = true; persist();
+    closeSheet(); render(); toast('Face ID ist eingeschaltet');
+  }catch(e){ toast(e.name === 'NotAllowedError' ? 'Abgebrochen' : 'Face ID ging nicht: ' + e.message); }
+}
+function lockNow(){
+  if(!lockOn()) return;
+  L.locked = true; closeSheet(); $('#view').innerHTML = '';
+  document.documentElement.classList.add('is-locked');
+  const el = $('#lock'); el.hidden = false;
+  el.innerHTML = `<div class="lockbox"><div class="lockicon">${ICON.gift}</div><h2>Geschenke</h2><p>Gesperrt – damit niemand spickt 🤫</p>
+    <button class="primary" data-act="unlockFace">${ICON.face} Mit Face ID entsperren</button>
+    <button class="link" data-act="unlockPinShow">Ersatz-Code verwenden</button>
+    <div id="pinBox" hidden><input id="pinIn" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="Code" autocomplete="off"><button data-act="unlockPin">OK</button></div></div>`;
+}
+function unlock(){ L.locked = false; $('#lock').hidden = true; $('#lock').innerHTML = ''; document.documentElement.classList.remove('is-locked'); render(); }
+async function unlockFace(silent){
+  try{ await faceCheck(); unlock(); }
+  catch(e){ if(!silent) toast(e.name === 'NotAllowedError' ? 'Nicht entsperrt' : 'Face ID: ' + e.message); }
+}
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden){ L.hiddenAt = Date.now(); document.documentElement.classList.add('veil'); return; }
+  document.documentElement.classList.remove('veil');
+  if(lockOn() && !L.locked && Date.now() - L.hiddenAt >= S.settings.lockAfter * 1000){ lockNow(); unlockFace(true); }
+});
+
+// ---------- events ----------
+const LOCK_ACTS = new Set(['unlockFace','unlockPinShow','unlockPin']);
+document.addEventListener('click', async ev => {
+  const el = ev.target.closest('[data-act]');
+  if(!el) return;
+  if(ev.target.closest('a[href]') && el.dataset.act === 'editEntry') return; // links inside an entry open normally
+  const act = el.dataset.act, id = el.dataset.id;
+  if(L.locked && !LOCK_ACTS.has(act)) return;
+  switch(act){
+    case 'tab': U.tab = el.dataset.tab; U.person = null; render(); scrollTo(0, 0); break;
+    case 'yearPrev': U.year--; render(); break;
+    case 'yearNext': U.year++; render(); break;
+    case 'setYear': U.year = +el.dataset.year; render(); scrollTo(0, 0); break;
+    case 'openPerson': if(!id) break; U.tab = 'personen'; U.person = id; render(); scrollTo(0, 0); break;
+    case 'closePerson': U.person = null; render(); break;
+    case 'closeSheet': closeSheet(); break;
+    case 'newEntry': {
+      const pid = el.dataset.pool ? null : (el.dataset.person || (U.tab === 'personen' ? U.person : null));
+      openEntry(newEntryDraft(pid, el.dataset.date)); break; }
+    case 'editEntry': { const e = entry(id); if(e) openEntry(JSON.parse(JSON.stringify(e))); break; }
+    case 'cycleStatus': { const e = entry(id); e.status = STATUS[(STATUS.indexOf(e.status) + 1) % STATUS.length]; save(); render(); break; }
+    case 'togglePart': { const p = entry(id).parts.find(x => x.id === el.dataset.part); p.done = !p.done; save(); render(); break; }
+    case 'seg': $$('button', el.parentElement).forEach(b => b.classList.toggle('on', b === el));
+      if(el.parentElement.dataset.name === 'status' && el.dataset.v !== 'idee' && !$('#ef [name=date]').value){
+        const f = $('#ef'), d = occasionDate(f.elements.occasion.value, +f.elements.year.value || U.year, f.elements.personId.value); if(d) f.elements.date.value = d; }
+      break;
+    case 'addPart': $('#partsEd').insertAdjacentHTML('beforeend', partRow({id:uid(), title:''})); $('#partsEd .partrow:last-child input').focus(); break;
+    case 'rmPart': el.closest('.partrow').remove(); break;
+    case 'saveEntry': saveEntryForm(); break;
+    case 'delEntry': if(confirm('Diesen Eintrag löschen?')){ S.entries = S.entries.filter(e => e.id !== id); save(); closeSheet(); render(); toast('Gelöscht'); } break;
+
+    case 'newPerson': openPersonForm(); break;
+    case 'editPerson': openPersonForm(person(id)); break;
+    case 'savePerson': {
+      const f = $('#pf'), name = f.elements.name.value.trim();
+      if(!name){ toast('Name fehlt'); break; }
+      const data = {name, birthday:f.elements.birthday.value || null, note:f.elements.note.value.trim()};
+      if(f.dataset.id) Object.assign(person(f.dataset.id), data); else { const p = {id:uid(), ...data}; S.people.push(p); U.person = p.id; U.tab = 'personen'; }
+      save(); closeSheet(); render(); break; }
+    case 'delPerson': {
+      const n = +el.dataset.n;
+      if(!confirm(`${person(id).name} löschen?${n ? `\n${n} Einträge werden ebenfalls gelöscht.` : ''}`)) break;
+      S.people = S.people.filter(p => p.id !== id); S.entries = S.entries.filter(e => e.personId !== id);
+      S.advents.forEach(a => { if(a.personId === id) a.personId = null; });
+      U.person = null; save(); closeSheet(); render(); toast('Gelöscht'); break; }
+
+    case 'newAdvent': openAdventForm(); break;
+    case 'editAdvent': openAdventForm(advent(id)); break;
+    case 'saveAdvent': {
+      const f = $('#af'), date = f.elements.date.value || null;
+      const data = {title:f.elements.title.value.trim() || 'Adventskalender', personId:f.elements.personId.value || null, date, year: date ? +date.slice(0,4) : U.year};
+      if(f.dataset.id) Object.assign(advent(f.dataset.id), data); else S.advents.push({id:uid(), slots:Array.from({length:24}, () => ({text:'', done:false})), ...data});
+      save(); closeSheet(); render(); break; }
+    case 'delAdvent': if(confirm('Diesen Adventskalender löschen?')){ S.advents = S.advents.filter(a => a.id !== id); save(); closeSheet(); render(); } break;
+    case 'editSlot': openSlot(id, +el.dataset.i); break;
+    case 'slotGo': {
+      const {aid, i} = window._slot, f = $('#sf'), a = advent(aid);
+      a.slots[i] = {text:f.elements.text.value.trim(), done:f.elements.done.checked}; save(); render();
+      if(el.dataset.stay) closeSheet(); else openSlot(id, +el.dataset.i);
+      break; }
+
+    case 'importNotes': openNotesImport(); break;
+    case 'notesPaste': try{ $('#notesIn').value = await navigator.clipboard.readText(); notesPreview(); }catch(e){ toast('Lange tippen → Einsetzen'); } break;
+    case 'notesParse': notesPreview(); break;
+    case 'notesApply': {
+      const r = window._notes; if(!r) break;
+      S.people.push(...r.people); S.entries.push(...r.entries); S.advents.push(...r.advents);
+      save(); closeSheet(); U.tab = 'personen'; U.person = null; render(); toast(`${r.entries.length} Einträge übernommen`); break; }
+
+    case 'icloudSave': icloudSave(); break;
+    case 'exportFile': exportFile(); break;
+    case 'importFile': $('#fileIn').click(); break;
+    case 'copyAll': navigator.clipboard.writeText(backupJson()).then(() => { markBackup(); render(); toast('Alles kopiert – z.B. in eine Notiz einfügen'); }, e => toast('Kopieren fehlgeschlagen')); break;
+    case 'pasteAll': try{ restoreFrom(JSON.parse(await navigator.clipboard.readText()), 'der Zwischenablage'); }catch(e){ toast('Zwischenablage: ' + e.message); } break;
+    case 'wipe':
+      if(confirm('Wirklich ALLE Geschenke-Daten auf diesem Gerät löschen?') && confirm('Sicher? Ohne Backup ist alles weg.')){
+        const sec = S.settings; S = defaultState(); S.settings = sec; persist(); U.person = null; U.tab = 'personen'; render(); toast('Gelöscht'); }
+      break;
+
+    case 'lockOn': openLockSetup(); break;
+    case 'lockCreate': lockCreate(); break;
+    case 'lockOff': try{ await faceCheck(); S.settings.lock = false; S.settings.credId = null; S.settings.pinHash = null; persist(); render(); toast('Face ID ausgeschaltet'); }catch(e){ toast('Nicht bestätigt'); } break;
+    case 'lockAfter': S.settings.lockAfter = +el.dataset.v; persist(); render(); break;
+    case 'lockNow': lockNow(); break;
+    case 'unlockFace': unlockFace(false); break;
+    case 'unlockPinShow': $('#pinBox').hidden = false; $('#pinIn').focus(); break;
+    case 'unlockPin': if(await hashPin($('#pinIn').value) === S.settings.pinHash) unlock(); else { $('#pinIn').value = ''; toast('Falscher Code'); } break;
+
+    case 'checkUpd': window.GiftLoader?.checkNow(true); break;
+    case 'rollback': if(confirm('Zur vorherigen App-Version wechseln?')) window.GiftLoader.rollback(); break;
+    case 'unpin': window.GiftLoader.unpin(); break;
+  }
+});
+document.addEventListener('input', ev => {
+  if(ev.target.id === 'q'){ U.q = ev.target.value; renderIdeaList(); }
+});
+document.addEventListener('keydown', ev => {
+  if(ev.key === 'Enter' && ev.target.id === 'pinIn') $('[data-act=unlockPin]').click();
+  if(ev.key === 'Escape' && !$('#sheetWrap').hidden) closeSheet();
+});
+document.addEventListener('change', async ev => {
+  const t = ev.target;
+  if(t.id === 'fileIn'){ const f = t.files[0]; t.value = ''; if(!f) return;
+    try{ restoreFrom(JSON.parse(await f.text()), f.name); }catch(e){ toast('Datei: ' + e.message); } return; }
+  if(t.id === 'scName'){ S.settings.shortcut = t.value.trim() || 'Geschenke Save'; persist(); render(); return; }
+  const f = t.form;
+  if(f?.id === 'ef'){
+    if(t.name === 'personId' && t.value === '__new'){
+      const name = (prompt('Name der neuen Person') || '').trim();
+      if(name){ const p = {id:uid(), name, birthday:null, note:''}; S.people.push(p); save(); t.innerHTML = peopleOptions(p.id); }
+      else t.value = '';
+    }
+    if(t.name === 'occasion' || t.name === 'personId'){
+      const d = occasionDate(f.elements.occasion.value, +f.elements.year.value || U.year, f.elements.personId.value);
+      if(d && (t.name === 'occasion' || f.elements.occasion.value === 'Geburtstag')) f.elements.date.value = d;
+    }
+    if(t.name === 'date' && t.value){ f.elements.year.value = t.value.slice(0,4); if(!f.elements.occasion.value) f.elements.occasion.value = guessOccasion(t.value, f.elements.personId.value); }
+  }
+});
+
+// ---------- boot ----------
+if(window.DEMO_NOTES){ S = defaultState(); const r = parseNotes(window.DEMO_NOTES, U.year); S.people.push(...r.people); S.entries.push(...r.entries); S.advents.push(...r.advents);
+  (window.DEMO_PATCH||(()=>{}))(S); }
+if(lockOn()){ lockNow(); unlockFace(true); } else render();
+window.__giftsBooted = true;

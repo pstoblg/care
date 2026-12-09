@@ -1,0 +1,4 @@
+*.json
+!manifest.webmanifest
+.claude/
+__pycache__/

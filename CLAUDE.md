@@ -1,0 +1,20 @@
+# Geschenke – development notes
+
+Static PWA (no build step), same pattern as the Gym app. Repo `pstoblg/care`, GitHub Pages serves the loader `index.html` from branch `live`.
+
+- `index.html`: loader. Fetches `app.js` + `app.css` of the newest `live` commit from raw.githubusercontent.com, stores them in localStorage
+  (`geschenke.code`, previous in `geschenke.code.prev`) and runs them. On file:// or localhost it loads the local files (`?remote=1` tests GitHub).
+- `app.js`: whole app. Storage key `geschenke.v1`; `defaultState()` + `migrate()` (keep data backwards compatible).
+  - Model: `people[{id,name,birthday,note}]`, `entries[{id,personId|null,year,date|null,occasion,kind,status,title,price,link,note,parts[]}]`
+    (title '' = date reserved, nothing planned yet), `advents[{id,title,personId,year,date,slots[24]{text,done}}]`.
+  - Views: `viewPeople`/`viewPerson`, `viewCalendar`, `viewIdeas`, `viewAdvent`, `viewMore`. Bottom sheets: `openEntry`, `openPersonForm`, `openAdventForm`, `openSlot`.
+  - `parseNotes()` imports the user's Apple-Notes list format (headings = people, `* dd.mm.yyyy – x`, bare dates, indented parts, `Bisherig`, `Adventskalender – … 01: … 02:`).
+  - Face ID: WebAuthn platform passkey (`lockCreate`, `faceCheck`) + hashed fallback code. It is a UI lock, data in localStorage is not encrypted.
+  - Backups: `icloudSave()` (clipboard → Shortcut), `exportFile()` (share sheet / download), `restoreFrom()` keeps the device's lock settings.
+  - `window.DEMO_NOTES` (design.html) = demo mode, nothing is persisted.
+  - Must end with `window.__giftsBooted = true`.
+- `sw.js`: offline cache for the shell; bump `VERSION` when shell files change.
+
+## Rules
+- No personal data in the repo (no real names, gifts, dates). `.gitignore` blocks `*.json`.
+- Commit as `pstoblg <155739606+pstoblg@users.noreply.github.com>`. Deploy = push to `live`. Run `node --check app.js` before pushing.
