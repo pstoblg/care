@@ -39,7 +39,7 @@ function migrate(d){
   s.settings = {...b.settings, ...(d.settings||{})};
   s.meta = {...b.meta, ...(d.meta||{})};
   for(const k of ['people','entries','advents']) if(!Array.isArray(s[k])) s[k] = [];
-  s.people.forEach(p => { p.note = p.note || ''; p.birthday = p.birthday || null; p.contact = p.contact || null; });
+  s.people.forEach(p => { p.note = p.note || ''; p.birthday = p.birthday || null; delete p.contact; });
   s.entries.forEach(e => {
     e.parts = Array.isArray(e.parts) ? e.parts : [];
     e.kind = KINDS[e.kind] ? e.kind : 'geschenk';
@@ -216,7 +216,7 @@ function viewPeople(){
       ].filter(Boolean);
       return `<button class="pcard" data-act="openPerson" data-id="${p.id}">
         <span class="av" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
-        <span class="pmain"><b>${esc(p.name)}${p.contact ? ' <span class="ctmark" title="mit Kontakt verknüpft">●</span>' : ''}</b>${lines.map(l => `<small>${esc(l)}</small>`).join('')}<span class="dots">${statusDots(list)}</span></span>
+        <span class="pmain"><b>${esc(p.name)}</b>${lines.map(l => `<small>${esc(l)}</small>`).join('')}<span class="dots">${statusDots(list)}</span></span>
         <span class="pside">${s ? `<small>${chf(s)}</small>` : ''}<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span></button>`; }).join('')}</div>`;
 }
 
@@ -233,7 +233,7 @@ function viewPerson(p){
   const past = mine.filter(e => e.year !== U.year).sort((a, b) => b.year - a.year || byDate(a, b));
   const pastYears = [...new Set(past.map(e => e.year))];
   const s = sum(yearList);
-  const b = nextBirthday(p), c = p.contact, tel = c?.tel ? esc(c.tel.replace(/\s/g, '')) : '';
+  const b = nextBirthday(p);
 
   return `<button class="back" data-act="closePerson"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Personen</button>
     <div class="phead">
@@ -242,11 +242,8 @@ function viewPerson(p){
       <button class="ghost sm" data-act="editPerson" data-id="${p.id}">Bearbeiten</button>
     </div>
     <div class="pinfo">
-      ${b ? `<button class="pi" data-act="editPerson" data-id="${p.id}"><span>${esc(bdayText(b))}</span><small>${fmt(p.birthday)}</small></button>`
-          : `<button class="pi add" data-act="editPerson" data-id="${p.id}">🎂 Geburtstag eintragen</button>`}
-      ${c ? `<div class="pi"><span>👤 ${esc(c.name || 'Kontakt')}</span><small>${esc([c.tel, c.email].filter(Boolean).join(' · '))}</small>
-            <div class="ctlinks">${tel ? `<a href="tel:${tel}">Anrufen</a><a href="sms:${tel}">Nachricht</a>` : ''}${c.email ? `<a href="mailto:${esc(c.email)}">E-Mail</a>` : ''}<button class="link txt" data-act="ctPickPerson" data-id="${p.id}">ändern</button></div></div>`
-          : `<button class="pi add" data-act="ctPickPerson" data-id="${p.id}">👤 Mit Kontakt verknüpfen</button>`}
+      ${b ? `<button class="pi" data-act="editPerson" data-id="${p.id}"><span>${esc(bdayText(b))}</span><small>${fmtTyped(p.birthday)}</small></button>`
+          : `<button class="pi add" data-act="editPerson" data-id="${p.id}" data-focus="birthday">🎂 Geburtstag eintragen</button>`}
     </div>
     ${p.note ? `<div class="pnote">${esc(p.note)}</div>` : ''}
     ${dates.map(d => {
@@ -392,7 +389,7 @@ function openEntry(e){
     <label class="fld"><span>Für</span><select name="personId">${peopleOptions(e.personId)}</select></label>
     ${segHtml('status', STATUS.map(s => [s, STATUS_L[s]]), e.status)}
     <div class="two"><label class="fld"><span>Anlass</span><select name="occasion"><option value="">–</option>${OCCASIONS.map(o => `<option ${o === e.occasion ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
-      <label class="fld"><span>Datum</span><input type="date" name="date" value="${e.date||''}"></label></div>
+      <label class="fld"><span>Datum</span>${dateInput('date', e.date)}</label></div>
     <div class="two"><label class="fld"><span>Jahr</span><input name="year" type="number" inputmode="numeric" value="${e.year}"></label>
       <label class="fld"><span>Preis (CHF)</span><input name="price" inputmode="decimal" value="${e.price ?? ''}" placeholder="optional"></label></div>
     <label class="fld"><span>Link</span><input name="link" type="url" value="${esc(e.link)}" placeholder="https://…"></label>
@@ -410,7 +407,7 @@ function newEntryDraft(pid, date){
 function saveEntryForm(){
   const f = $('#ef'), v = n => f.elements[n].value.trim();
   const draft = window._entryDraft || {};
-  const title = v('title'), date = v('date') || null;
+  const title = v('title'), date = readDate(f, 'date'); if(date === undefined) return;
   if(!title && !date){ toast('Bitte etwas eintragen'); return; }
   let pid = v('personId'); if(pid === '__new') pid = '';
   const price = parseFloat(v('price').replace(/['\s]/g, '').replace(',', '.'));
@@ -424,13 +421,11 @@ function saveEntryForm(){
 }
 
 function openPersonForm(p){
-  p = p || {id:null, name:'', birthday:null, note:'', contact:null};
+  p = p || {id:null, name:'', birthday:null, note:''};
   const n = S.entries.filter(e => e.personId === p.id).length;
-  window._contact = p.contact || null;
   openSheet(shead(p.id ? 'Person bearbeiten' : 'Neue Person') + `<form id="pf" onsubmit="return false" data-id="${p.id||''}">
-    <div class="fld"><span>Kontakt</span><div id="ctBox">${contactHtml(window._contact)}</div></div>
     <label class="fld"><span>Name</span><input name="name" value="${esc(p.name)}" autocomplete="off" placeholder="Name"></label>
-    <label class="fld"><span>Geburtstag (optional)</span><input name="birthday" type="date" value="${p.birthday||''}"></label>
+    <label class="fld"><span>Geburtstag (optional)</span>${dateInput('birthday', p.birthday, {yearOptional:true, past:true})}</label>
     <label class="fld"><span>Notizen</span><textarea name="note" rows="3" placeholder="Grössen, Vorlieben, hat schon…, No-Gos">${esc(p.note)}</textarea></label>
     <div class="actions">${p.id ? `<button type="button" class="danger" data-act="delPerson" data-id="${p.id}" data-n="${n}">Löschen</button>` : ''}
       <button type="button" class="primary" data-act="savePerson">Speichern</button></div></form>`);
@@ -442,7 +437,7 @@ function openAdventForm(a){
   openSheet(shead(a.id ? 'Adventskalender' : 'Neuer Adventskalender') + `<form id="af" onsubmit="return false" data-id="${a.id||''}">
     <label class="fld"><span>Titel</span><input name="title" value="${esc(a.title)}"></label>
     <label class="fld"><span>Für</span><select name="personId">${peopleOptions(a.personId).replace('Ideen-Pool (noch offen)', '– niemand –').replace(/<option value="__new">.*?<\/option>/, '')}</select></label>
-    <label class="fld"><span>Übergabe am</span><input name="date" type="date" value="${a.date||''}"></label>
+    <label class="fld"><span>Übergabe am</span>${dateInput('date', a.date)}</label>
     <div class="actions">${a.id ? `<button type="button" class="danger" data-act="delAdvent" data-id="${a.id}">Löschen</button>` : ''}<button type="button" class="primary" data-act="saveAdvent">Speichern</button></div></form>`);
 }
 function openSlot(aid, i){
@@ -457,20 +452,47 @@ function openSlot(aid, i){
   setTimeout(() => $('#sf [name=text]')?.focus(), 250);
 }
 
-// ---------- contacts (Contact Picker API: name, phone, e-mail; there is no real contact id on the web) ----------
-const contactsOk = () => !!(navigator.contacts && navigator.contacts.select);
-function contactHtml(c){
-  if(c) return `<div class="contact"><span><b>${esc(c.name || 'Kontakt')}</b><small>${esc([c.tel, c.email].filter(Boolean).join(' · ') || 'verknüpft')}</small></span><button type="button" class="link" data-act="ctUnlink">Lösen</button></div>`;
-  if(contactsOk()) return `<button type="button" class="ghost" data-act="ctPick">Mit Kontakt verknüpfen</button>`;
-  return `<p class="small muted ctoff">Kontakte gehen hier nicht. Auf dem iPhone: Einstellungen → Apps → Safari → Erweitert → Feature Flags → «Contact Picker API» einschalten. Ohne bleibt die Person einfach ohne Kontakt.</p>`;
+// ---------- typed dates (no native date picker) ----------
+// Accepts 11.2.2003, 11,02,03, 11/2/2003, 11022003, 11.2. (year only optional where allowed). Unknown birth year = '0000-MM-DD'.
+function parseTyped(str, yearOptional, future=true){
+  const s = String(str || '').trim();
+  if(!s) return {iso:null};
+  let m = s.match(/^(\d{1,2})[.,/\-\s]+(\d{1,2})(?:[.,/\-\s]+(\d{4}|\d{2}))?[.,]?$/);
+  if(!m && /^\d+$/.test(s)){
+    if(s.length === 8 || s.length === 6) m = [s, s.slice(0,2), s.slice(2,4), s.slice(4)];
+    else if(s.length === 4) m = [s, s.slice(0,2), s.slice(2,4), undefined];
+  }
+  if(!m) return {err:'Bitte so: TT.MM.JJJJ'};
+  const d = +m[1], mo = +m[2];
+  let y = null;
+  if(m[3] === undefined){ if(!yearOptional) return {err:'Jahr fehlt (TT.MM.JJJJ)'}; }
+  else { y = +m[3]; if(m[3].length === 2){ const cy = new Date().getFullYear(); y += 2000; if(!future && y > cy) y -= 100; } }
+  if(mo < 1 || mo > 12) return {err:`Monat ${mo} gibt es nicht`};
+  if(d < 1 || d > new Date(y ?? 2000, mo, 0).getDate()) return {err:`Den ${d}. ${MONTHS[mo-1]}${y ? ' ' + y : ''} gibt es nicht`};
+  if(y !== null && (y < 1900 || y > 2100)) return {err:'Jahr prüfen'};
+  const iso = `${y ?? '0000'}-${pad(mo)}-${pad(d)}`;
+  if(!future && y !== null && iso > today()) return {err:'Liegt in der Zukunft'};
+  return {iso};
 }
-async function pickContact(){
-  try{
-    const [c] = await navigator.contacts.select(['name', 'tel', 'email'], {multiple:false});
-    if(!c){ toast('Kein Kontakt gewählt'); return null; }
-    return {name:(c.name||[])[0] || '', tel:(c.tel||[])[0] || '', email:(c.email||[])[0] || ''};
-  }catch(e){ toast('Kontakte: ' + e.message); return null; }
+const fmtTyped = iso => !iso ? '' : iso.startsWith('0000') ? `${iso.slice(8)}.${iso.slice(5,7)}.` : fmt(iso);
+const readableDate = iso => { const d = +iso.slice(8), m = +iso.slice(5,7); return `${d}. ${MONTHS[m-1]}${iso.startsWith('0000') ? '' : ' ' + iso.slice(0,4)}`; };
+// opt.yearOptional (birthdays), opt.past (no future dates)
+const dateInput = (name, iso, opt={}) => `<input name="${name}" class="dt" value="${fmtTyped(iso)}" data-yopt="${opt.yearOptional ? 1 : ''}" data-past="${opt.past ? 1 : ''}"
+  placeholder="${opt.yearOptional ? 'TT.MM.JJJJ – Jahr optional' : 'TT.MM.JJJJ'}" inputmode="decimal" autocomplete="off" enterkeyhint="done"><small class="dthint"></small>`;
+const parseField = el => parseTyped(el.value, el.dataset.yopt === '1', el.dataset.past !== '1');
+function dateHint(el){
+  const r = parseField(el), h = el.nextElementSibling;
+  el.classList.toggle('bad', !!r.err && el.value.trim().length >= 4);
+  if(h) { h.className = 'dthint ' + (r.err ? 'err' : 'ok'); h.textContent = !el.value.trim() ? '' : r.err ? (el.value.trim().length >= 4 ? r.err : '') : readableDate(r.iso); }
+  return r;
 }
+// Reads a date field of a form; shows the problem and returns undefined when it is not valid
+function readDate(f, name){
+  const el = f.elements[name], r = dateHint(el);
+  if(r.err){ el.classList.add('bad'); el.nextElementSibling.textContent = r.err; el.nextElementSibling.className = 'dthint err'; el.focus(); toast(r.err); return undefined; }
+  return r.iso;
+}
+const setDate = (f, name, iso) => { const el = f.elements[name]; el.value = fmtTyped(iso); dateHint(el); };
 
 // ---------- notes import ----------
 // Reads the Apple-Notes list format, flat (people as headings) or nested (people as bullets → dates → gifts → parts).
@@ -741,8 +763,8 @@ document.addEventListener('click', async ev => {
     case 'cycleStatus': { const e = entry(id); e.status = STATUS[(STATUS.indexOf(e.status) + 1) % STATUS.length]; save(); render(); break; }
     case 'togglePart': { const p = entry(id).parts.find(x => x.id === el.dataset.part); p.done = !p.done; save(); render(); break; }
     case 'seg': $$('button', el.parentElement).forEach(b => b.classList.toggle('on', b === el));
-      if(el.parentElement.dataset.name === 'status' && el.dataset.v !== 'idee' && !$('#ef [name=date]').value){
-        const f = $('#ef'), d = occasionDate(f.elements.occasion.value, +f.elements.year.value || U.year, f.elements.personId.value); if(d) f.elements.date.value = d; }
+      if(el.parentElement.dataset.name === 'status' && el.dataset.v !== 'idee' && !$('#ef [name=date]').value.trim()){
+        const f = $('#ef'), d = occasionDate(f.elements.occasion.value, +f.elements.year.value || U.year, f.elements.personId.value); if(d) setDate(f, 'date', d); }
       break;
     case 'addPart': $('#partsEd').insertAdjacentHTML('beforeend', partRow({id:uid(), title:''})); $('#partsEd .partrow:last-child input').focus(); break;
     case 'rmPart': el.closest('.partrow').remove(); break;
@@ -750,18 +772,12 @@ document.addEventListener('click', async ev => {
     case 'delEntry': if(confirm('Diesen Eintrag löschen?')){ S.entries = S.entries.filter(e => e.id !== id); save(); closeSheet(); render(); toast('Gelöscht'); } break;
 
     case 'newPerson': openPersonForm(); break;
-    case 'editPerson': openPersonForm(person(id)); break;
-    case 'ctPickPerson': {
-      if(!contactsOk()){ openSheet(shead('Kontakte') + `<p>${contactHtml(null).replace(/<\/?p[^>]*>/g, '')}</p><p class="small muted">Danach die App ganz schliessen und neu öffnen.</p><div class="actions"><button data-act="closeSheet">OK</button></div>`); break; }
-      const c = await pickContact(); if(!c) break;
-      person(id).contact = c; save(); render(); toast(`Mit ${c.name || 'Kontakt'} verknüpft`); break; }
-    case 'ctPick': { const c = await pickContact(); if(!c) break; window._contact = c;
-      const nm = $('#pf [name=name]'); if(nm && !nm.value.trim()) nm.value = c.name; $('#ctBox').innerHTML = contactHtml(c); break; }
-    case 'ctUnlink': window._contact = null; $('#ctBox').innerHTML = contactHtml(null); break;
+    case 'editPerson': openPersonForm(person(id)); if(el.dataset.focus) setTimeout(() => $(`#pf [name=${el.dataset.focus}]`)?.focus(), 250); break;
     case 'savePerson': {
       const f = $('#pf'), name = f.elements.name.value.trim();
       if(!name){ toast('Name fehlt'); break; }
-      const data = {name, birthday:f.elements.birthday.value || null, note:f.elements.note.value.trim(), contact:window._contact || null};
+      const birthday = readDate(f, 'birthday'); if(birthday === undefined) break;
+      const data = {name, birthday, note:f.elements.note.value.trim()};
       if(f.dataset.id) Object.assign(person(f.dataset.id), data); else { const p = {id:uid(), ...data}; S.people.push(p); U.person = p.id; U.tab = 'personen'; }
       save(); closeSheet(); render(); break; }
     case 'delPerson': {
@@ -774,7 +790,7 @@ document.addEventListener('click', async ev => {
     case 'newAdvent': openAdventForm(); break;
     case 'editAdvent': openAdventForm(advent(id)); break;
     case 'saveAdvent': {
-      const f = $('#af'), date = f.elements.date.value || null;
+      const f = $('#af'), date = readDate(f, 'date'); if(date === undefined) break;
       const data = {title:f.elements.title.value.trim() || 'Adventskalender', personId:f.elements.personId.value || null, date, year: date ? +date.slice(0,4) : U.year};
       if(f.dataset.id) Object.assign(advent(f.dataset.id), data); else S.advents.push({id:uid(), slots:Array.from({length:24}, () => ({text:'', done:false})), ...data});
       save(); closeSheet(); render(); break; }
@@ -821,6 +837,7 @@ document.addEventListener('click', async ev => {
 });
 document.addEventListener('input', ev => {
   if(ev.target.id === 'q'){ U.q = ev.target.value; renderIdeaList(); }
+  if(ev.target.classList?.contains('dt')) dateHint(ev.target);
 });
 document.addEventListener('keydown', ev => {
   if(ev.key === 'Enter' && ev.target.id === 'pinIn') $('[data-act=unlockPin]').click();
@@ -828,6 +845,7 @@ document.addEventListener('keydown', ev => {
 });
 document.addEventListener('change', async ev => {
   const t = ev.target;
+  if(t.classList?.contains('dt')){ const r = dateHint(t); if(r.iso) t.value = fmtTyped(r.iso); }
   if(t.id === 'fileIn'){ const f = t.files[0]; t.value = ''; if(!f) return;
     try{ const d = JSON.parse(await f.text()); if(window._fileMode === 'verify') verifyBackup(d); else restoreFrom(d, f.name); }catch(e){ toast('Datei: ' + e.message); } return; }
   if(t.id === 'scName'){ S.settings.shortcut = t.value.trim() || 'Geschenke Save'; persist(); render(); return; }
@@ -840,9 +858,9 @@ document.addEventListener('change', async ev => {
     }
     if(t.name === 'occasion' || t.name === 'personId'){
       const d = occasionDate(f.elements.occasion.value, +f.elements.year.value || U.year, f.elements.personId.value);
-      if(d && (t.name === 'occasion' || f.elements.occasion.value === 'Geburtstag')) f.elements.date.value = d;
+      if(d && (t.name === 'occasion' || f.elements.occasion.value === 'Geburtstag')) setDate(f, 'date', d);
     }
-    if(t.name === 'date' && t.value){ f.elements.year.value = t.value.slice(0,4); if(!f.elements.occasion.value) f.elements.occasion.value = guessOccasion(t.value, f.elements.personId.value); }
+    if(t.name === 'date'){ const iso = parseField(t).iso; if(iso){ f.elements.year.value = iso.slice(0,4); if(!f.elements.occasion.value) f.elements.occasion.value = guessOccasion(iso, f.elements.personId.value); } }
   }
 });
 

@@ -226,14 +226,6 @@ input:focus,select:focus,textarea:focus{border-color:color-mix(in srgb,var(--acc
 #toast{position:fixed;left:50%;bottom:calc(var(--safe-b) + 150px);transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:60;max-width:90vw;text-align:center}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .dhead .link.txt{font-size:14px}
-/* contacts */
-.contact{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
-.contact span{flex:1;min-width:0;display:flex;flex-direction:column}
-.contact small{color:var(--mute);font-size:13px}
-.ctoff{margin:0}
-.ctlinks{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 10px}
-.ctlinks a{font-size:13px;font-weight:600;color:var(--accent);background:var(--accent-soft);padding:5px 12px;border-radius:999px;text-decoration:none}
-.ctmark{color:var(--verschenkt);font-size:9px;vertical-align:3px}
 /* backup check */
 .okc{color:var(--verschenkt);font-weight:600} .warnc{color:var(--geplant);font-weight:600}
 .card button:disabled{opacity:.45}
@@ -253,9 +245,12 @@ html,body{overscroll-behavior-y:none}
 .pi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;box-shadow:var(--shadow)}
 .pi > span{font-weight:600}
 .pi small{color:var(--mute);font-size:13px}
-.pi .ctlinks{margin:6px 0 0;align-items:center}
 .pi.add{border-style:dashed;box-shadow:none;background:transparent;color:var(--accent);font-weight:600}
 /* calendar */
 .crel.soon{color:var(--accent);font-weight:700}
 .pastcal{margin-top:26px}
 .pastcal summary{color:var(--mute);font-weight:600;margin:0 4px 6px}
+/* typed dates */
+.dt.bad{border-color:var(--accent)!important}
+.dthint{font-size:12px;min-height:15px;padding-left:4px}
+.dthint.ok{color:var(--verschenkt)} .dthint.err{color:var(--accent);font-weight:600}
