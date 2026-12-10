@@ -94,7 +94,7 @@ function birthdayStubs(year){
 }
 
 // ---------- UI state + skeleton ----------
-const U = { tab:'personen', year:new Date().getFullYear(), person:null, q:'' };
+const U = { tab:'kalender', year:new Date().getFullYear(), person:null, q:'' };
 const L = { locked:false, hiddenAt:0 };
 
 const ICON = {
@@ -106,7 +106,7 @@ const ICON = {
   gift:'<svg viewBox="0 0 24 24"><rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5v8h14v-8M12 8.5v12M12 8.5C10.5 4 6 4.5 7.5 7.2 8.3 8.4 12 8.5 12 8.5zM12 8.5c1.5-4.5 6-4 4.5-1.3-.8 1.2-4.5 1.3-4.5 1.3z"/></svg>',
   face:'<svg viewBox="0 0 24 24"><path d="M3 8V5.5A2.5 2.5 0 0 1 5.5 3H8M16 3h2.5A2.5 2.5 0 0 1 21 5.5V8M21 16v2.5a2.5 2.5 0 0 1-2.5 2.5H16M8 21H5.5A2.5 2.5 0 0 1 3 18.5V16M8.5 9v1.5M15.5 9v1.5M12 9v4.5h-1M9 16.5c1.8 1.4 4.2 1.4 6 0"/></svg>',
 };
-const TABS = [['personen','Personen'],['kalender','Kalender'],['ideen','Ideen'],['advent','Advent'],['mehr','Mehr']];
+const TABS = [['kalender','Kalender'],['personen','Personen'],['ideen','Ideen'],['advent','Advent'],['mehr','Mehr']];
 
 document.body.insertAdjacentHTML('beforeend', `
 <div id="app">
