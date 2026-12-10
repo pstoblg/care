@@ -144,7 +144,10 @@ function render(){
 }
 
 function statusDots(list){
-  const c = {}; list.forEach(e => { if(e.title) c[e.status] = (c[e.status]||0) + 1; });
+  // Green only once everything of that year is given: no open gift and no upcoming date without a gift
+  const done = list.some(e => e.title) && list.every(e => e.title ? e.status === 'verschenkt' : !e.date || e.date < today());
+  if(done) return `<span class="mini st-verschenkt">✓ Alles verschenkt</span>`;
+  const c = {}; list.forEach(e => { if(e.title && e.status !== 'verschenkt') c[e.status] = (c[e.status]||0) + 1; });
   return STATUS.filter(s => c[s]).map(s => `<span class="mini st-${s}">${c[s]} ${STATUS_L[s]}</span>`).join('');
 }
 const sum = list => list.reduce((t, e) => t + (+e.price || 0), 0);
