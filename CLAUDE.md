@@ -7,11 +7,11 @@ Static PWA (no build step), same pattern as the Gym app. Repo `pstoblg/care`, Gi
 - `app.js`: whole app. Storage key `geschenke.v1`; `defaultState()` + `migrate()` (keep data backwards compatible).
   - Model: `people[{id,name,birthday,note,contact{name,tel,email}|null}]` (contact via Contact Picker API, no real contact id on the web), `entries[{id,personId|null,year,date|null,occasion,kind,status,title,price,link,note,parts[]}]`
     (title '' = date reserved, nothing planned yet), `advents[{id,title,personId,year,date,slots[24]{text,done}}]`.
-  - Views: `viewPeople`/`viewPerson`, `viewCalendar`, `viewIdeas`, `viewAdvent`, `viewMore`. Bottom sheets: `openEntry`, `openPersonForm`, `openAdventForm`, `openSlot`.
+  - Views: `viewPeople` (people list only, next birthday via `nextBirthday()` always shown), `viewPerson` (birthday + contact cards, `ctPickPerson` links a contact and saves at once), `viewCalendar` (current year: "Demnächst" = next 12 months by month via `calDays()`, past days of the year folded; other years: whole year), `viewIdeas`, `viewAdvent`, `viewMore`. Bottom sheets: `openEntry`, `openPersonForm`, `openAdventForm`, `openSlot`.
   - `parseNotes()` imports the Apple-Notes list format via `noteTree()` (indentation tree): flat (headings = people, bare date applies to following lines) or nested (person → date → gifts → parts), `Bisherig`, `Geteilt:`, `Aktivität:`, advent calendars (`XX.12.2026 Adventskalender` + `01: …`).
   - Face ID: WebAuthn platform passkey (`lockCreate`, `faceCheck`) + hashed fallback code. It is a UI lock, data in localStorage is not encrypted.
   - Backups: `icloudSave()` (clipboard → Shortcut), `exportFile()` (share sheet / download); both call `stampBackup()` (new `meta.backupToken`). `verifyBackup()`/`compareBackup()` check a picked data.json (token, every person/entry/advent by id + content, changes since). `restoreFrom()` keeps the device lock settings.
-  - Gestures like the Gym app: pull down at the top (`ptr`, `ptrRefresh`: reload data from storage + update check, no page reload), drag sheets down to close (`sh`, `sheetEnd`).
+  - Gestures like the Gym app: pull down at the top (`ptr`, `ptrRefresh`: full page reload, the loader picks up new versions), drag sheets down to close (`sh`, `sheetEnd`).
   - `window.DEMO_NOTES` (design.html) = demo mode, nothing is persisted.
   - Must end with `window.__giftsBooted = true`.
 - `sw.js`: offline cache for the shell; bump `VERSION` when shell files change.

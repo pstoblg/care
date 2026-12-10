@@ -247,3 +247,15 @@ html,body{overscroll-behavior-y:none}
 #ptr:not(.on){padding:0}
 #ptr .arw{width:28px;height:28px;border-radius:50%;background:var(--card);border:1px solid var(--line);display:grid;place-items:center;font-size:15px}
 #ptr.ready{color:var(--accent)} #ptr.ready .arw{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+/* person info (birthday, contact) */
+.pmain small + small{margin-top:-1px}
+.pinfo{display:grid;gap:8px;margin:0 0 10px}
+.pi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;box-shadow:var(--shadow)}
+.pi > span{font-weight:600}
+.pi small{color:var(--mute);font-size:13px}
+.pi .ctlinks{margin:6px 0 0;align-items:center}
+.pi.add{border-style:dashed;box-shadow:none;background:transparent;color:var(--accent);font-weight:600}
+/* calendar */
+.crel.soon{color:var(--accent);font-weight:700}
+.pastcal{margin-top:26px}
+.pastcal summary{color:var(--mute);font-weight:600;margin:0 4px 6px}

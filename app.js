@@ -168,18 +168,15 @@ function entryHtml(e, opt={}){
     </div>${parts}${meta ? `<div class="emeta">${meta}</div>` : ''}</div>`;
 }
 
-function upcoming(limit){
-  const t = today(), y = new Date().getFullYear(), groups = new Map();
-  const list = [...S.entries.filter(e => e.date && e.date >= t && e.status !== 'verschenkt'),
-                ...birthdayStubs(y).filter(s => s.date >= t), ...birthdayStubs(y+1)];
-  for(const e of list){
-    const k = e.date + '|' + (e.personId||'');
-    if(!groups.has(k)) groups.set(k, {date:e.date, personId:e.personId, items:[]});
-    groups.get(k).items.push(e);
-  }
-  for(const a of S.advents) if(a.date && a.date >= t) groups.set('adv'+a.id, {date:a.date, personId:a.personId, advent:a, items:[]});
-  return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(0, limit);
+// Next birthday from today (this year or next), with the age the person turns
+function nextBirthday(p){
+  if(!p.birthday) return null;
+  const t = today(), md = p.birthday.slice(5), y = +t.slice(0,4);
+  const date = `${y}-${md}` >= t ? `${y}-${md}` : `${y+1}-${md}`;
+  const by = +p.birthday.slice(0,4);
+  return {date, age: by > 1900 ? +date.slice(0,4) - by : null};
 }
+const bdayText = b => { const d = dateObj(b.date); return `🎂 ${d.getDate()}. ${MONTHS[d.getMonth()]} · ${rel(days(b.date))}${b.age ? ` · wird ${b.age}` : ''}`; };
 
 function backupBanner(){
   const m = S.meta;
@@ -199,31 +196,27 @@ function viewPeople(){
       <button class="primary" data-act="newPerson">Person hinzufügen</button>
       <button class="ghost" data-act="importNotes">Aus Notizen importieren</button>
       <button class="ghost" data-act="importFile">Backup-Datei laden</button></div>`;
-  const up = upcoming(4);
-  const upHtml = up.length ? `<h3 class="sec">Demnächst</h3><div class="upcoming">${up.map(g => {
-      const d = dateObj(g.date), n = days(g.date);
-      const what = g.advent ? esc(g.advent.title)
-        : g.items.filter(e => e.title).map(e => esc(e.title)).join(', ') || `<i>${g.items[0]?.occasion === 'Geburtstag' ? 'Geburtstag – noch nichts geplant' : 'noch nichts geplant'}</i>`;
-      return `<button class="up" data-act="${g.personId ? 'openPerson' : 'tab'}" data-id="${g.personId||''}" data-tab="advent">
-        <span class="cal"><b>${d.getDate()}</b><small>${MONTHS[d.getMonth()].slice(0,3)}</small></span>
-        <span class="upmain"><b>${esc(g.personId ? pname(g.personId) : (g.advent ? 'Adventskalender' : ''))}</b><small>${what}</small></span>
-        <span class="when ${n <= 7 ? 'soon' : ''}">${rel(n)}</span></button>`; }).join('')}</div>` : '';
-
+  const t = today();
   const cards = S.people.map(p => {
     const list = S.entries.filter(e => e.personId === p.id && e.year === U.year);
-    const next = list.filter(e => e.date && e.date >= today()).sort(byDate)[0];
-    const bday = p.birthday ? `${U.year}-${p.birthday.slice(5)}` : null;
-    const firstDate = [next?.date, bday && bday >= today() ? bday : null].filter(Boolean).sort()[0] || list.filter(e => e.date).sort(byDate)[0]?.date || null;
-    return {p, list, firstDate};
-  }).sort((a, b) => (a.firstDate||'9999').localeCompare(b.firstDate||'9999') || a.p.name.localeCompare(b.p.name, 'de'));
+    const next = list.filter(e => e.date && e.date >= t).sort(byDate)[0] || null;
+    const b = nextBirthday(p);
+    const sortKey = [next?.date, b?.date].filter(Boolean).sort()[0] || '9999';
+    return {p, list, next, b, sortKey};
+  }).sort((a, b) => a.sortKey.localeCompare(b.sortKey) || a.p.name.localeCompare(b.p.name, 'de'));
 
-  return backupBanner() + upHtml + `<div class="sechead"><h3 class="sec">Personen · ${U.year}</h3><button class="link" data-act="newPerson">+ Person</button></div>
-    <div class="people">${cards.map(({p, list, firstDate}) => {
+  return backupBanner() + `<div class="sechead"><h3 class="sec">Personen · ${U.year}</h3><button class="link" data-act="newPerson">+ Person</button></div>
+    <div class="people">${cards.map(({p, list, next, b}) => {
       const s = sum(list);
-      const sub = firstDate ? `${fmt(firstDate)} · ${guessOccasion(firstDate, p.id) || (list.find(e => e.date === firstDate)?.occasion) || 'Termin'}` : (list.length ? `${list.length} Einträge` : 'Noch nichts für ' + U.year);
+      const occ = next ? (next.occasion || guessOccasion(next.date, p.id) || 'Termin') : '';
+      const lines = [
+        b ? bdayText(b) : '',
+        next && next.date !== b?.date ? `Nächstes: ${fmt(next.date).slice(0,6)} · ${occ}` : '',
+        !b && !next ? (list.length ? `${list.length} Einträge ${U.year}` : 'Noch nichts für ' + U.year) : '',
+      ].filter(Boolean);
       return `<button class="pcard" data-act="openPerson" data-id="${p.id}">
         <span class="av" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
-        <span class="pmain"><b>${esc(p.name)}${p.contact ? ' <span class="ctmark" title="mit Kontakt verknüpft">●</span>' : ''}</b><small>${esc(sub)}</small><span class="dots">${statusDots(list)}</span></span>
+        <span class="pmain"><b>${esc(p.name)}${p.contact ? ' <span class="ctmark" title="mit Kontakt verknüpft">●</span>' : ''}</b>${lines.map(l => `<small>${esc(l)}</small>`).join('')}<span class="dots">${statusDots(list)}</span></span>
         <span class="pside">${s ? `<small>${chf(s)}</small>` : ''}<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></span></button>`; }).join('')}</div>`;
 }
 
@@ -240,15 +233,21 @@ function viewPerson(p){
   const past = mine.filter(e => e.year !== U.year).sort((a, b) => b.year - a.year || byDate(a, b));
   const pastYears = [...new Set(past.map(e => e.year))];
   const s = sum(yearList);
-  const age = p.birthday && +p.birthday.slice(0,4) > 1900 ? U.year - +p.birthday.slice(0,4) : null;
+  const b = nextBirthday(p), c = p.contact, tel = c?.tel ? esc(c.tel.replace(/\s/g, '')) : '';
 
   return `<button class="back" data-act="closePerson"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Personen</button>
     <div class="phead">
       <span class="av big" style="--h:${hue(p.name)}">${esc(initials(p.name))}</span>
-      <div><h2>${esc(p.name)}</h2><small>${p.birthday ? `🎂 ${fmt(p.birthday).slice(0,6)}${age ? ` · wird ${age}` : ''}` : ''}${s ? `${p.birthday ? ' · ' : ''}${chf(s)} in ${U.year}` : ''}</small></div>
+      <div><h2>${esc(p.name)}</h2>${s ? `<small>${chf(s)} in ${U.year}</small>` : ''}</div>
       <button class="ghost sm" data-act="editPerson" data-id="${p.id}">Bearbeiten</button>
     </div>
-    ${p.contact && (p.contact.tel || p.contact.email) ? `<div class="ctlinks">${p.contact.tel ? `<a href="tel:${esc(p.contact.tel.replace(/\s/g, ''))}">Anrufen</a><a href="sms:${esc(p.contact.tel.replace(/\s/g, ''))}">Nachricht</a>` : ''}${p.contact.email ? `<a href="mailto:${esc(p.contact.email)}">E-Mail</a>` : ''}</div>` : ''}
+    <div class="pinfo">
+      ${b ? `<button class="pi" data-act="editPerson" data-id="${p.id}"><span>${esc(bdayText(b))}</span><small>${fmt(p.birthday)}</small></button>`
+          : `<button class="pi add" data-act="editPerson" data-id="${p.id}">🎂 Geburtstag eintragen</button>`}
+      ${c ? `<div class="pi"><span>👤 ${esc(c.name || 'Kontakt')}</span><small>${esc([c.tel, c.email].filter(Boolean).join(' · '))}</small>
+            <div class="ctlinks">${tel ? `<a href="tel:${tel}">Anrufen</a><a href="sms:${tel}">Nachricht</a>` : ''}${c.email ? `<a href="mailto:${esc(c.email)}">E-Mail</a>` : ''}<button class="link txt" data-act="ctPickPerson" data-id="${p.id}">ändern</button></div></div>`
+          : `<button class="pi add" data-act="ctPickPerson" data-id="${p.id}">👤 Mit Kontakt verknüpfen</button>`}
+    </div>
     ${p.note ? `<div class="pnote">${esc(p.note)}</div>` : ''}
     ${dates.map(d => {
       const list = groups.get(d), occ = list.find(e => e.occasion)?.occasion || guessOccasion(d, p.id), n = days(d);
@@ -261,32 +260,45 @@ function viewPerson(p){
       ${past.filter(e => e.year === y).map(e => entryHtml(e)).join('')}</div>`).join('')}` : ''}`;
 }
 
-function viewCalendar(){
-  const list = [...S.entries.filter(e => e.year === U.year && e.date), ...birthdayStubs(U.year)];
-  const adv = S.advents.filter(a => a.year === U.year && a.date);
-  if(!list.length && !adv.length) return `<div class="empty"><div class="emptyart">${ICON.kalender}</div><h2>Keine Termine ${U.year}</h2><p>Einträge mit Datum und Geburtstage erscheinen hier.</p></div>`;
+function calDays(list){
   const byDay = new Map();
-  for(const e of list){ if(!byDay.has(e.date)) byDay.set(e.date, []); byDay.get(e.date).push(e); }
-  for(const a of adv){ if(!byDay.has(a.date)) byDay.set(a.date, []); byDay.get(a.date).push({advent:a}); }
-  const dates = [...byDay.keys()].sort();
-  let html = '', month = -1;
-  for(const d of dates){
-    const o = dateObj(d);
-    if(o.getMonth() !== month){ month = o.getMonth(); html += `<h3 class="sec">${MONTHS[month]}</h3>`; }
-    const items = byDay.get(d), n = days(d);
+  for(const x of list){ if(!byDay.has(x.date)) byDay.set(x.date, []); byDay.get(x.date).push(x); }
+  let html = '', mk = '';
+  for(const d of [...byDay.keys()].sort()){
+    const o = dateObj(d), n = days(d);
+    if(d.slice(0,7) !== mk){ mk = d.slice(0,7); html += `<h3 class="sec">${MONTHS[o.getMonth()]} ${o.getFullYear()}</h3>`; }
     const perPerson = new Map();
-    items.forEach(x => { const k = x.advent ? 'adv' + x.advent.id : (x.personId||''); if(!perPerson.has(k)) perPerson.set(k, []); perPerson.get(k).push(x); });
+    byDay.get(d).forEach(x => { const k = x.advent ? 'adv' + x.advent.id : (x.personId||''); if(!perPerson.has(k)) perPerson.set(k, []); perPerson.get(k).push(x); });
     html += `<div class="cday ${n < 0 ? 'past' : ''} ${n === 0 ? 'today' : ''}">
       <div class="cdate"><b>${o.getDate()}</b><small>${WD[o.getDay()]}</small></div>
-      <div class="citems">${[...perPerson.entries()].map(([k, xs]) => {
+      <div class="citems">${[...perPerson.values()].map(xs => {
         if(xs[0].advent){ const a = xs[0].advent; const f = a.slots.filter(s => s.text).length;
           return `<button class="citem" data-act="tab" data-tab="advent"><b>${esc(a.title)}</b><small>${a.personId ? 'für ' + esc(pname(a.personId)) + ' · ' : ''}${f}/24 gefüllt</small></button>`; }
         const pid = xs[0].personId, occ = xs.find(x => x.occasion)?.occasion || guessOccasion(d, pid);
-        return `<button class="citem" data-act="${pid ? 'openPerson' : 'tab'}" data-id="${pid||''}" data-tab="ideen"><b>${esc(pname(pid))}${occ ? ` <span>· ${esc(occ)}</span>` : ''}</b>
+        const age = occ === 'Geburtstag' && pid ? nextBirthdayAge(person(pid), d) : null;
+        return `<button class="citem" data-act="${pid ? 'openPerson' : 'tab'}" data-id="${pid||''}" data-tab="ideen"><b>${esc(pname(pid))}${occ ? ` <span>· ${occ === 'Geburtstag' ? '🎂 ' : ''}${esc(occ)}${age ? ` (${age})` : ''}</span>` : ''}</b>
           <small>${xs.map(x => x.title ? `<span class="dot st-${x.status}"></span>${esc(x.title)}` : '<i>noch nichts geplant</i>').join('<br>')}</small></button>`; }).join('')}</div>
-      <div class="crel">${rel(n)}</div></div>`;
+      <div class="crel ${n >= 0 && n <= 7 ? 'soon' : ''}">${rel(n)}</div></div>`;
   }
   return html;
+}
+const nextBirthdayAge = (p, d) => { const by = +(p?.birthday||'').slice(0,4); return by > 1900 ? +d.slice(0,4) - by : null; };
+const calItems = y => [...S.entries.filter(e => e.year === y && e.date), ...birthdayStubs(y),
+  ...S.advents.filter(a => a.year === y && a.date).map(a => ({advent:a, date:a.date}))];
+
+function viewCalendar(){
+  const t = today(), cy = +t.slice(0,4);
+  const empty = msg => `<div class="empty"><div class="emptyart">${ICON.kalender}</div><h2>${msg}</h2><p>Einträge mit Datum, Geburtstage und Adventskalender erscheinen hier.</p></div>`;
+  if(U.year !== cy){
+    const list = calItems(U.year);
+    return `<h2 class="ptitle">Kalender ${U.year}</h2>` + (list.length ? calDays(list) : empty(`Keine Termine ${U.year}`));
+  }
+  // current year: the next 12 months from today, what is already past this year folded below
+  const end = isoOf(new Date(Date.now() + 365 * 864e5));
+  const next = [...calItems(cy), ...calItems(cy + 1)].filter(x => x.date >= t && x.date <= end);
+  const past = calItems(cy).filter(x => x.date < t);
+  return `<h2 class="ptitle">Demnächst</h2>` + (next.length ? calDays(next) : empty('Nichts geplant'))
+    + (past.length ? `<details class="pastcal"><summary>Schon vorbei in ${cy} (${new Set(past.map(x => x.date)).size} Tage)</summary>${calDays(past)}</details>` : '');
 }
 
 function viewIdeas(){
@@ -455,7 +467,7 @@ function contactHtml(c){
 async function pickContact(){
   try{
     const [c] = await navigator.contacts.select(['name', 'tel', 'email'], {multiple:false});
-    if(!c) return null;
+    if(!c){ toast('Kein Kontakt gewählt'); return null; }
     return {name:(c.name||[])[0] || '', tel:(c.tel||[])[0] || '', email:(c.email||[])[0] || ''};
   }catch(e){ toast('Kontakte: ' + e.message); return null; }
 }
@@ -739,6 +751,10 @@ document.addEventListener('click', async ev => {
 
     case 'newPerson': openPersonForm(); break;
     case 'editPerson': openPersonForm(person(id)); break;
+    case 'ctPickPerson': {
+      if(!contactsOk()){ openSheet(shead('Kontakte') + `<p>${contactHtml(null).replace(/<\/?p[^>]*>/g, '')}</p><p class="small muted">Danach die App ganz schliessen und neu öffnen.</p><div class="actions"><button data-act="closeSheet">OK</button></div>`); break; }
+      const c = await pickContact(); if(!c) break;
+      person(id).contact = c; save(); render(); toast(`Mit ${c.name || 'Kontakt'} verknüpft`); break; }
     case 'ctPick': { const c = await pickContact(); if(!c) break; window._contact = c;
       const nm = $('#pf [name=name]'); if(nm && !nm.value.trim()) nm.value = c.name; $('#ctBox').innerHTML = contactHtml(c); break; }
     case 'ctUnlink': window._contact = null; $('#ctBox').innerHTML = contactHtml(null); break;
@@ -831,7 +847,7 @@ document.addEventListener('change', async ev => {
 });
 
 // ---------- gestures (same as the Gym app) ----------
-// Pull down at the top of a page: reloads the data from storage and checks for a new app version. No page reload.
+// Pull down at the top of a page: reloads the page (the loader then also picks up a new app version).
 const PULL_AT = 60;
 const atTop = () => window.scrollY <= 3;
 let ptr = null, sh = null;
@@ -839,12 +855,9 @@ const ptrOn = () => !L.locked && $('#sheetWrap').hidden;
 function ptrShow(d){
   let el = $('#ptr'); if(!el){ el = document.createElement('div'); el.id = 'ptr'; document.body.appendChild(el); }
   const ready = d >= PULL_AT; el.className = d > 0 ? 'on' + (ready ? ' ready' : '') : ''; el.style.height = Math.min(d, 110) + 'px';
-  el.innerHTML = d > 0 ? `<span class="arw">${ready ? '⟳' : '↓'}</span>${ready ? 'Loslassen' : 'Weiter ziehen'}` : '';
+  el.innerHTML = d > 0 ? `<span class="arw">${ready ? '⟳' : '↓'}</span>${ready ? 'Loslassen zum Neuladen' : 'Weiter ziehen'}` : '';
 }
-function ptrRefresh(){
-  S = load(); if(U.person && !person(U.person)) U.person = null; render();
-  if(window.GiftLoader) window.GiftLoader.checkNow(true); else toast('Neu geladen');
-}
+function ptrRefresh(){ location.reload(); }
 // Sheets: drag down (from the top of their content) to close; the page behind never scrolls
 function innerScroll(el, sheet){ for(; el && el !== sheet; el = el.parentElement){ if(el.scrollTop > 0 && el.scrollHeight > el.clientHeight) return true; } return false; }
 function sheetEnd(){
